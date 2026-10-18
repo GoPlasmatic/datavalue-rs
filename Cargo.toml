@@ -13,8 +13,9 @@ categories = ["data-structures", "parser-implementations"]
 
 [features]
 default = []
-# Serde Serialize for DataValue plus a DeserializeSeed adapter that takes a
-# &Bump so DataValue can be deserialized from any serde data format.
+# Serde Serialize for both value types, a DeserializeSeed adapter
+# (DataValueSeed) that takes a &Bump so DataValue can be deserialized from any
+# serde data format, and a plain Deserialize for OwnedDataValue.
 serde = ["dep:serde"]
 # Bidirectional bridge to `serde_json::Value` for boundary interop. Pulls in
 # the `serde` feature implicitly.

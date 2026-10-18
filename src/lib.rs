@@ -17,6 +17,20 @@
 //! assert_eq!(v["name"].as_str(), Some("alice"));
 //! assert_eq!(v["ages"][1].as_i64(), Some(31));
 //! ```
+//!
+//! [`OwnedDataValue`] is the heap-owned twin, variant for variant, for values
+//! that must outlive their arena. Convert with [`DataValue::to_owned`],
+//! [`OwnedDataValue::to_arena`] (copies into the arena), or
+//! [`OwnedDataValue::view_in`] (borrows strings from the owned tree).
+//!
+//! ## Optional features
+//!
+//! - `serde`: `Serialize` for both types, `DataValueSeed` for arena
+//!   targets, `Deserialize` for `OwnedDataValue`.
+//! - `serde_json`: conversion to and from `serde_json::Value`.
+//! - `datetime`: `DateTime` / `Duration` variants backed by `chrono`.
+//! - `tensor`: a `Tensor` variant, an opaque n-dimensional typed buffer.
+//! - `tensor-half`: `f16` / `bf16` as native tensor elements.
 
 mod emit;
 mod number;

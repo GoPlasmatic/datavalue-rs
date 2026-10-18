@@ -160,7 +160,7 @@ fair comparable patch in is a follow-up.
   first-chunk allocation is one syscall and disappears against a 500 µs+
   parse). The reused-arena win is meaningful only for sub-microsecond
   parses or large batches.
-- All benches use `criterion::black_box` on inputs and outputs.
+- All benches use `std::hint::black_box` on inputs and outputs.
 - `simd_json` requires a mutable byte buffer — each iteration gets a
   fresh `Vec<u8>` via `iter_batched(BatchSize::SmallInput)`, so the bench
   measures parse cost, not buffer reuse.
@@ -177,6 +177,6 @@ fair comparable patch in is a follow-up.
 
 ## Versions Pinned
 
-See [`Cargo.toml`](Cargo.toml). Currently:
-`simd-json 0.13`, `sonic-rs 0.3`, `json 0.12`, `serde_json 1.0`,
-`criterion 0.5`.
+See [`Cargo.toml`](Cargo.toml) (`[dev-dependencies]`) and `Cargo.lock`.
+Currently: `simd-json 0.18`, `sonic-rs 0.5`, `json 0.12`, `serde_json 1.0`,
+`criterion 0.8`.

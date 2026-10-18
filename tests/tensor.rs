@@ -1,5 +1,5 @@
-//! Public-API integration tests for the `tensor` feature: the four data
-//! paths from the proposal (nested JSON arrays, the tagged base64 form,
+//! Public-API integration tests for the `tensor` feature: the four ways a
+//! tensor enters a tree (nested JSON arrays, the tagged base64 form,
 //! binary buffers, element-wise construction) and the ONNX-style typed
 //! read-out, exercised only through the crate's exported surface.
 

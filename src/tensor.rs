@@ -1172,8 +1172,9 @@ fn emit_nested<S: NestedSink>(t: DataTensor<'_>, sink: &S) -> Result<S::Out, Ten
         DType::U64 => emit_rec(shape, view::<u64>(t), sink, &|x: u64| {
             Leaf::Num(NumberValue::from_u64(x))
         }),
-        // `from_f64` canonicalises whole floats to Integer, as the parser
-        // does; NaN / ±inf stay Float and render as `null`.
+        // `from_f64` collapses whole floats to Integer, as arithmetic
+        // results do (the parser does not: a `2.0` literal stays Float);
+        // NaN / ±inf stay Float and render as `null`.
         DType::F32 => emit_rec(shape, view::<f32>(t), sink, &|x: f32| {
             Leaf::Num(NumberValue::from_f64(f64::from(x)))
         }),
@@ -1258,8 +1259,8 @@ fn tagged_prepare<V: Nested>(v: &V) -> Result<Tagged<'_>, TensorError> {
                 if shape.is_some() {
                     return Err(duplicate());
                 }
-                // `as_i64` accepts whole floats (`2.0`), matching the crate's
-                // number canonicalisation; negatives are refused.
+                // `as_i64` accepts whole floats (`2.0`, which the parser keeps
+                // as Float); negatives are refused.
                 let dims = val
                     .items()
                     .ok_or(TensorError::NotATensor)?
@@ -1614,7 +1615,7 @@ mod tests {
     }
 
     #[test]
-    fn to_nested_canonicalises_like_the_parser() {
+    fn to_nested_collapses_whole_floats_like_from_f64() {
         let arena = Bump::new();
         let t = DataTensor::from_slice_in(&[3], &[2.0f32, 0.5, f32::NAN], &arena).unwrap();
         let v = t.to_nested_in(&arena).unwrap();
@@ -1634,7 +1635,7 @@ mod tests {
             f16.to_nested_in(&arena),
             Err(TensorError::UnsupportedDType(DType::F16))
         );
-        // Under `tensor-half` it expands, canonicalising whole floats the
+        // Under `tensor-half` it expands, collapsing whole floats the
         // same way every other float dtype does.
         #[cfg(feature = "tensor-half")]
         assert_eq!(f16.to_nested_in(&arena).unwrap().to_string(), "[0]");

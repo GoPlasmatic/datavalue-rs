@@ -1,13 +1,14 @@
 //! Cross-architecture SIMD primitives, exposed as standalone public
 //! utilities.
 //!
-//! The crate's own parser and emitter currently keep an 8-byte SWAR scan
-//! inlined into their hot paths because the canonical JSON fixtures
-//! (twitter, citm) are dominated by very short strings — under that
-//! distribution, SIMD register setup costs more per call than the wider
-//! 16-byte stride saves. The cost/benefit flips for long strings (logs,
-//! base64 blobs, large free-text fields), where this module's NEON / SSE2
-//! paths beat the inlined SWAR.
+//! The crate's own parser and emitter scan strings through this module,
+//! adaptively. The canonical JSON fixtures (twitter, citm) are dominated by
+//! very short strings, where SIMD register setup costs more per call than
+//! the wider 16-byte stride saves, so short input stays on the 8-byte SWAR
+//! scan: the parser runs two SWAR windows inline before handing the rest of
+//! the string to [`find_string_terminator`], and that function itself keeps
+//! slices under 32 bytes on SWAR. Long strings (logs, base64 blobs, large
+//! free-text fields) reach the NEON / SSE2 paths, which win there.
 //!
 //! Architectures supported (no runtime feature detection):
 //! - `aarch64`: NEON (baseline)
@@ -74,9 +75,9 @@ pub(crate) fn special_mask8(w: u64) -> u64 {
 /// exists) is ASCII. The ASCII bit accumulates in the pass that already
 /// touches the bytes — one OR per window.
 ///
-/// Not yet called by the parser: it lands with the `StrAscii` string
-/// variant (proposal Item C) and exists now so the scan machinery and its
-/// tests are proven alongside the adaptive-scan work.
+/// Not yet called by the parser: it is staged for a planned string variant
+/// that records "all ASCII" at parse time, and exists now so the scan
+/// machinery and its tests are proven alongside the adaptive-scan work.
 ///
 /// ```
 /// use datavalue_rs::simd::find_string_terminator_ascii;

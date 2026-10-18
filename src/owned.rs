@@ -298,7 +298,7 @@ impl OwnedDataValue {
     /// Arena view that borrows from `self`: strings, object keys, and tensor
     /// shape and bytes point into the owned tree. Only the array/object
     /// slices are allocated, plus one 40-byte header per tensor (what
-    /// [`DataValue::Tensor`] points at). Cost is proportional to the number
+    /// `DataValue::Tensor` points at). Cost is proportional to the number
     /// of containers, not the number of string or tensor bytes.
     ///
     /// `self` stays immutably borrowed for as long as the view is alive. Use

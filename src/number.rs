@@ -35,6 +35,10 @@ fn f64_as_i64_exact(value: f64) -> Option<i64> {
     }
 }
 
+/// 2^63, what `i64::MAX as f64` rounds up to: the smallest `f64` above
+/// every `i64`.
+const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+
 /// Exclusive upper bound for a whole `f64` that fits in `u64`: exactly 2^64
 /// (`u64::MAX as f64` rounds up to it, so `<` is the correct test).
 const U64_LIMIT: f64 = 18_446_744_073_709_551_616.0;
@@ -209,14 +213,41 @@ impl NumberValue {
     }
 }
 
+/// Exact ordering of an `i64` against an `f64`, by mathematical value.
+/// Casting the integer to `f64` instead would round above 2^53, making
+/// `Integer(2^53 + 1) == Float(2^53)` hold and equality non-transitive.
+#[inline]
+fn cmp_i64_f64(i: i64, f: f64) -> Option<Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    if f >= TWO_POW_63 {
+        return Some(Ordering::Less);
+    }
+    if f < -TWO_POW_63 {
+        return Some(Ordering::Greater);
+    }
+    // f is in [-2^63, 2^63), so its integer part converts to i64 exactly,
+    // and `f - t` is the exact fractional part.
+    let t = f.trunc();
+    match i.cmp(&(t as i64)) {
+        Ordering::Equal => 0.0.partial_cmp(&(f - t)),
+        o => Some(o),
+    }
+}
+
+/// Equality and ordering compare mathematical values, exactly, across the
+/// two representations: `Integer(5) == Float(5.0)`, but an integer equals a
+/// float only when the float is whole and the same number. NaN follows IEEE
+/// and is unequal to everything, itself included.
 impl PartialEq for NumberValue {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         match (*self, *other) {
             (NumberValue::Integer(a), NumberValue::Integer(b)) => a == b,
             (NumberValue::Float(a), NumberValue::Float(b)) => a == b,
-            (NumberValue::Integer(a), NumberValue::Float(b)) => (a as f64) == b,
-            (NumberValue::Float(a), NumberValue::Integer(b)) => a == (b as f64),
+            (NumberValue::Integer(a), NumberValue::Float(b))
+            | (NumberValue::Float(b), NumberValue::Integer(a)) => f64_as_i64_exact(b) == Some(a),
         }
     }
 }
@@ -226,8 +257,10 @@ impl PartialOrd for NumberValue {
         match (*self, *other) {
             (NumberValue::Integer(a), NumberValue::Integer(b)) => Some(a.cmp(&b)),
             (NumberValue::Float(a), NumberValue::Float(b)) => a.partial_cmp(&b),
-            (NumberValue::Integer(a), NumberValue::Float(b)) => (a as f64).partial_cmp(&b),
-            (NumberValue::Float(a), NumberValue::Integer(b)) => a.partial_cmp(&(b as f64)),
+            (NumberValue::Integer(a), NumberValue::Float(b)) => cmp_i64_f64(a, b),
+            (NumberValue::Float(a), NumberValue::Integer(b)) => {
+                cmp_i64_f64(b, a).map(Ordering::reverse)
+            }
         }
     }
 }
@@ -284,9 +317,6 @@ mod tests {
         ));
     }
 
-    // 2^63: what `i64::MAX as f64` actually rounds up to. Not representable
-    // as i64, so it must stay Float.
-    const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
     // Largest f64 below 2^63 (= 2^63 - 1024): the biggest float that
     // converts to i64 exactly.
     const BELOW_TWO_POW_63: f64 = 9_223_372_036_854_774_784.0;
@@ -378,6 +408,58 @@ mod tests {
 
         let f2 = NumberValue::Float(5.5);
         assert_eq!(i.partial_cmp(&f2), Some(Ordering::Less));
+    }
+
+    #[test]
+    fn cross_type_eq_is_exact() {
+        // 2^53 + 1 rounds to 2^53 as f64; the two must not compare equal,
+        // or equality is not transitive (both equal Float(2^53)).
+        let two_53 = 9_007_199_254_740_992_i64;
+        let f = NumberValue::Float(two_53 as f64);
+        assert_eq!(NumberValue::Integer(two_53), f);
+        assert_ne!(NumberValue::Integer(two_53 + 1), f);
+        assert_ne!(f, NumberValue::Integer(two_53 + 1));
+        assert_eq!(
+            NumberValue::Integer(two_53 + 1).partial_cmp(&f),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            f.partial_cmp(&NumberValue::Integer(two_53 + 1)),
+            Some(Ordering::Less)
+        );
+
+        // i64::MAX overflows to Float(2^63) on add; it is one more, not equal.
+        let max = NumberValue::Integer(i64::MAX);
+        let overflowed = max.add(&NumberValue::Integer(1));
+        assert_ne!(max, overflowed);
+        assert_eq!(max.partial_cmp(&overflowed), Some(Ordering::Less));
+        assert_eq!(overflowed.partial_cmp(&max), Some(Ordering::Greater));
+
+        // -2^63 is exactly i64::MIN.
+        let min_f = NumberValue::Float(i64::MIN as f64);
+        assert_eq!(NumberValue::Integer(i64::MIN), min_f);
+        assert_eq!(
+            NumberValue::Integer(i64::MIN).partial_cmp(&min_f),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            NumberValue::Integer(i64::MIN).partial_cmp(&NumberValue::Float(-1e19)),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(NumberValue::Integer(0), NumberValue::Float(-0.0));
+    }
+
+    #[test]
+    fn cross_type_ord_fractions() {
+        let cmp = |i: i64, f: f64| NumberValue::Integer(i).partial_cmp(&NumberValue::Float(f));
+        assert_eq!(cmp(-2, -1.5), Some(Ordering::Less));
+        assert_eq!(cmp(-1, -1.5), Some(Ordering::Greater));
+        assert_eq!(cmp(1, 1.5), Some(Ordering::Less));
+        assert_eq!(cmp(2, 1.5), Some(Ordering::Greater));
+        assert_eq!(cmp(0, f64::INFINITY), Some(Ordering::Less));
+        assert_eq!(cmp(0, f64::NEG_INFINITY), Some(Ordering::Greater));
+        assert_eq!(cmp(0, f64::NAN), None);
+        assert_ne!(NumberValue::Integer(0), NumberValue::Float(f64::NAN));
     }
 
     #[test]

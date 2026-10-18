@@ -88,7 +88,11 @@ For JSON specifically, `DataValue::from_str` (the hand-rolled parser) is faster 
 
 ### Equality
 
-Object equality is **order-insensitive** (`PartialEq` matches by key set, not key order) — this matches `serde_json::Value` semantics and is shared between `DataValue` and `OwnedDataValue`. Don't replace this with a slice equality shortcut.
+Object equality is **order-insensitive across distinct keys** — this matches `serde_json::Value` semantics. Both enums call one helper, `value::object_pairs_eq`. Don't replace it with a slice equality shortcut, and don't go back to "look up each of `a`'s keys in `b`": objects can repeat a key (the parser and both serde visitors keep every pair, and the variants are public), and the lookup version is neither reflexive nor symmetric on those (issue #3).
+
+The rule for a repeated key: its occurrences are compared **in order**, the n-th `"a"` against the n-th `"a"`. That keeps `==` an equivalence and consistent with lookup (first occurrence wins), so `x == y` implies `x[k] == y[k]`. Pairs are matched by key alone before any value is compared, so the pairing never depends on value equality. `tests/equality.rs` checks all of this exhaustively over small objects; extend it rather than weakening it.
+
+`NumberValue` compares by exact mathematical value across `Integer` / `Float`: an integer equals a float only when the float is whole and is that integer, and `partial_cmp` is exact too. Never compare through `i as f64`: it rounds above 2^53 and makes equality non-transitive. NaN is unequal to itself, as in IEEE, which is why neither value enum implements `Eq`.
 
 ### What this crate is NOT
 

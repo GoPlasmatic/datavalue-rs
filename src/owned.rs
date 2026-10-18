@@ -19,7 +19,7 @@ use crate::number::NumberValue;
 use crate::parser::ParseError;
 #[cfg(feature = "tensor")]
 use crate::tensor::OwnedDataTensor;
-use crate::value::DataValue;
+use crate::value::{DataValue, object_pairs_eq};
 #[cfg(feature = "tensor")]
 use std::sync::Arc;
 
@@ -401,16 +401,7 @@ impl PartialEq for OwnedDataValue {
             (OwnedDataValue::Number(a), OwnedDataValue::Number(b)) => a == b,
             (OwnedDataValue::String(a), OwnedDataValue::String(b)) => a == b,
             (OwnedDataValue::Array(a), OwnedDataValue::Array(b)) => a == b,
-            (OwnedDataValue::Object(a), OwnedDataValue::Object(b)) => {
-                if a.len() != b.len() {
-                    return false;
-                }
-                a.iter().all(|(k, v)| {
-                    b.iter()
-                        .find(|(bk, _)| bk == k)
-                        .is_some_and(|(_, bv)| v == bv)
-                })
-            }
+            (OwnedDataValue::Object(a), OwnedDataValue::Object(b)) => object_pairs_eq(a, b),
             #[cfg(feature = "datetime")]
             (OwnedDataValue::DateTime(a), OwnedDataValue::DateTime(b)) => a == b,
             #[cfg(feature = "datetime")]

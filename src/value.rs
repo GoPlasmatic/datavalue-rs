@@ -327,6 +327,78 @@ impl Default for DataValue<'_> {
     }
 }
 
+/// Object equality, shared by [`DataValue`] and
+/// [`OwnedDataValue`](crate::OwnedDataValue).
+///
+/// Distinct keys may appear in any order (matching `serde_json::Value`).
+/// Repeats of one key are compared in the order they appear: the n-th `"a"`
+/// on one side against the n-th `"a"` on the other. That keeps `==` an
+/// equivalence over objects that repeat a key, and keeps it consistent with
+/// lookup, which returns the first occurrence: `x == y` implies
+/// `x[k] == y[k]` for every key.
+///
+/// Pairs are matched by key alone and only then are values compared, so the
+/// pairing never depends on how values compare.
+pub(crate) fn object_pairs_eq<K: PartialEq, V: PartialEq>(a: &[(K, V)], b: &[(K, V)]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    // Fast path: the shared prefix in the same order (clones, round-trips).
+    // A same-key pair here is the same occurrence of that key on both sides.
+    let mut i = 0;
+    while i < a.len() && a[i].0 == b[i].0 {
+        if a[i].1 != b[i].1 {
+            return false;
+        }
+        i += 1;
+    }
+    let (a, b) = (&a[i..], &b[i..]);
+    if a.is_empty() {
+        return true;
+    }
+    // Each pair of `a` claims the first unclaimed pair of `b` with its key.
+    let mut claimed = Claimed::new(b.len());
+    a.iter().all(|(k, v)| {
+        let Some(j) = (0..b.len()).find(|&j| !claimed.get(j) && b[j].0 == *k) else {
+            return false;
+        };
+        claimed.set(j);
+        b[j].1 == *v
+    })
+}
+
+/// Bitset of claimed indices: inline for objects up to 64 pairs (the common
+/// case by far), heap beyond.
+enum Claimed {
+    Inline(u64),
+    Heap(Vec<u64>),
+}
+
+impl Claimed {
+    #[inline]
+    fn new(len: usize) -> Self {
+        if len <= 64 {
+            Claimed::Inline(0)
+        } else {
+            Claimed::Heap(vec![0; len.div_ceil(64)])
+        }
+    }
+    #[inline]
+    fn get(&self, j: usize) -> bool {
+        match self {
+            Claimed::Inline(w) => w & (1 << j) != 0,
+            Claimed::Heap(ws) => ws[j / 64] & (1 << (j % 64)) != 0,
+        }
+    }
+    #[inline]
+    fn set(&mut self, j: usize) {
+        match self {
+            Claimed::Inline(w) => *w |= 1 << j,
+            Claimed::Heap(ws) => ws[j / 64] |= 1 << (j % 64),
+        }
+    }
+}
+
 impl<'a> PartialEq for DataValue<'a> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
@@ -336,17 +408,7 @@ impl<'a> PartialEq for DataValue<'a> {
             (DataValue::Number(a), DataValue::Number(b)) => a == b,
             (DataValue::String(a), DataValue::String(b)) => a == b,
             (DataValue::Array(a), DataValue::Array(b)) => a == b,
-            (DataValue::Object(a), DataValue::Object(b)) => {
-                if a.len() != b.len() {
-                    return false;
-                }
-                // Object equality is by key set, not key order — match serde_json.
-                a.iter().all(|(k, v)| {
-                    b.iter()
-                        .find(|(bk, _)| bk == k)
-                        .is_some_and(|(_, bv)| v == bv)
-                })
-            }
+            (DataValue::Object(a), DataValue::Object(b)) => object_pairs_eq(a, b),
             #[cfg(feature = "datetime")]
             (DataValue::DateTime(a), DataValue::DateTime(b)) => a == b,
             #[cfg(feature = "datetime")]

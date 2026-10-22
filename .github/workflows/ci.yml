@@ -71,6 +71,25 @@ jobs:
       - name: Run tests (tensor-half)
         run: cargo test --features tensor-half
 
+      # Isolated feature gates: prove `serde` compiles/passes without `serde_json`
+      # and `datetime` compiles/passes without `serde` or `tensor`.
+      - name: Run clippy (serde only)
+        run: cargo clippy --all-targets --features serde -- -D warnings
+
+      - name: Run tests (serde only)
+        run: cargo test --features serde
+
+      - name: Run clippy (datetime only)
+        run: cargo clippy --all-targets --features datetime -- -D warnings
+
+      - name: Run tests (datetime only)
+        run: cargo test --features datetime
+
+      - name: Check rustdoc (all features)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --all-features
+
   msrv:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-latest

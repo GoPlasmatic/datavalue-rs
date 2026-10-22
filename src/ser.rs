@@ -395,6 +395,106 @@ impl<'de> Visitor<'de> for OwnedDataValueVisitor {
     }
 }
 
+#[cfg(test)]
+mod serde_only_tests {
+    use super::*;
+    use serde::de::{
+        Deserialize, DeserializeSeed, IntoDeserializer,
+        value::{Error as ValError, MapDeserializer},
+    };
+
+    #[test]
+    fn visitor_wide_integers_and_options_work_without_serde_json() {
+        let arena = Bump::new();
+
+        // In-range i128 / u128 stay on the Integer(i64) fast path.
+        let de_i128: serde::de::value::I128Deserializer<ValError> = 42i128.into_deserializer();
+        let av = DataValueSeed::new(&arena).deserialize(de_i128).unwrap();
+        let ov = OwnedDataValue::deserialize(
+            42i128.into_deserializer() as serde::de::value::I128Deserializer<ValError>
+        )
+        .unwrap();
+        assert_eq!(av.as_i64(), Some(42));
+        assert!(av.is_i64());
+        assert_eq!(ov.as_i64(), Some(42));
+        assert!(ov.is_i64());
+
+        // Out-of-i64-range i128 / u128 promote to Float(f64).
+        let big_i128 = i128::from(i64::MAX) + 100;
+        let av_big = DataValueSeed::new(&arena)
+            .deserialize(
+                big_i128.into_deserializer() as serde::de::value::I128Deserializer<ValError>
+            )
+            .unwrap();
+        let ov_big = OwnedDataValue::deserialize(
+            big_i128.into_deserializer() as serde::de::value::I128Deserializer<ValError>
+        )
+        .unwrap();
+        assert!(av_big.is_f64());
+        assert_eq!(av_big.as_f64(), Some(big_i128 as f64));
+        assert_eq!(ov_big.as_f64(), Some(big_i128 as f64));
+
+        let big_u128 = u128::from(i64::MAX as u64) + 100;
+        let av_u128 = DataValueSeed::new(&arena)
+            .deserialize(
+                big_u128.into_deserializer() as serde::de::value::U128Deserializer<ValError>
+            )
+            .unwrap();
+        let ov_u128 = OwnedDataValue::deserialize(
+            big_u128.into_deserializer() as serde::de::value::U128Deserializer<ValError>
+        )
+        .unwrap();
+        assert!(av_u128.is_f64());
+        assert_eq!(av_u128.as_f64(), Some(big_u128 as f64));
+        assert_eq!(ov_u128.as_f64(), Some(big_u128 as f64));
+
+        // Unit deserializes to Null.
+        let av_unit = DataValueSeed::new(&arena)
+            .deserialize(().into_deserializer() as serde::de::value::UnitDeserializer<ValError>)
+            .unwrap();
+        let ov_unit = OwnedDataValue::deserialize(
+            ().into_deserializer() as serde::de::value::UnitDeserializer<ValError>
+        )
+        .unwrap();
+        assert!(av_unit.is_null());
+        assert!(ov_unit.is_null());
+    }
+
+    #[test]
+    fn arena_str_seed_handles_borrowed_transient_and_owned_keys() {
+        let arena = Bump::new();
+
+        // Owned String keys via MapDeserializer: allocated directly into the arena.
+        let map_de: MapDeserializer<'_, _, ValError> = MapDeserializer::new(
+            vec![
+                (String::from("escaped_key"), 10i64),
+                (String::from("second_key"), 20i64),
+            ]
+            .into_iter(),
+        );
+        let v = DataValueSeed::new(&arena).deserialize(map_de).unwrap();
+        assert_eq!(v["escaped_key"].as_i64(), Some(10));
+        assert_eq!(v["second_key"].as_i64(), Some(20));
+
+        // Transient `&str` via StrDeserializer: copied into the arena.
+        let transient = String::from("transient_key");
+        let str_de: serde::de::value::StrDeserializer<'_, ValError> =
+            transient.as_str().into_deserializer();
+        let s = ArenaStrSeed { arena: &arena }.deserialize(str_de).unwrap();
+        drop(transient);
+        assert_eq!(s, "transient_key");
+
+        // Borrowed `&'de str` via BorrowedStrDeserializer: copied directly into
+        // the arena via `visit_str` without allocating an intermediate heap `String`.
+        let input = "borrowed_key";
+        let b_de: serde::de::value::BorrowedStrDeserializer<'_, ValError> =
+            serde::de::value::BorrowedStrDeserializer::new(input);
+        let borrowed = ArenaStrSeed { arena: &arena }.deserialize(b_de).unwrap();
+        assert_eq!(borrowed, "borrowed_key");
+        assert_ne!(borrowed.as_ptr(), input.as_ptr());
+    }
+}
+
 #[cfg(all(test, feature = "serde_json"))]
 mod tests {
     use super::*;

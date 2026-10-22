@@ -1777,4 +1777,69 @@ mod tests {
         let e: Box<dyn std::error::Error> = Box::new(TensorError::ShapeOverflow);
         assert!(e.to_string().contains("overflow"));
     }
+
+    #[test]
+    fn bool_swar_validation_rejects_invalid_byte_at_every_lane_and_tail() {
+        let arena = Bump::new();
+        for len in 1..=25 {
+            let mut valid = vec![0u8; len];
+            for (i, b) in valid.iter_mut().enumerate() {
+                *b = (i & 1) as u8;
+            }
+            assert!(DataTensor::from_bytes(DType::Bool, &[len], &valid).is_ok());
+            assert!(DataTensor::from_bytes_in(DType::Bool, &[len], &valid, &arena).is_ok());
+            assert!(OwnedDataTensor::from_bytes(DType::Bool, [len], &valid).is_ok());
+
+            for pos in 0..len {
+                for bad in [2u8, 3, 0x7F, 0x80, 0xFE, 0xFF] {
+                    let mut buf = valid.clone();
+                    buf[pos] = bad;
+                    assert_eq!(
+                        DataTensor::from_bytes(DType::Bool, &[len], &buf),
+                        Err(TensorError::InvalidBool),
+                        "len={len}, pos={pos}, bad={bad:#x}"
+                    );
+                    assert_eq!(
+                        DataTensor::from_bytes_in(DType::Bool, &[len], &buf, &arena),
+                        Err(TensorError::InvalidBool),
+                        "arena len={len}, pos={pos}, bad={bad:#x}"
+                    );
+                    assert_eq!(
+                        OwnedDataTensor::from_bytes(DType::Bool, [len], &buf),
+                        Err(TensorError::InvalidBool),
+                        "owned len={len}, pos={pos}, bad={bad:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn isize_max_overflow_rejected_across_all_constructors() {
+        let arena = Bump::new();
+        let over_isize = [isize::MAX as usize + 1];
+        assert_eq!(
+            DataTensor::from_bytes(DType::U8, &over_isize, &[]),
+            Err(TensorError::ShapeOverflow)
+        );
+        assert_eq!(
+            DataTensor::from_bytes_in(DType::U8, &over_isize, &[], &arena),
+            Err(TensorError::ShapeOverflow)
+        );
+        assert_eq!(
+            DataTensor::zeroed_bytes_in(DType::U8, &over_isize, &arena),
+            Err(TensorError::ShapeOverflow)
+        );
+        assert_eq!(
+            OwnedDataTensor::from_bytes(DType::U8, over_isize, &[]),
+            Err(TensorError::ShapeOverflow)
+        );
+        assert_eq!(
+            DataTensor::from_bytes(DType::U8, &[1usize; MAX_RANK + 1], &[0]),
+            Err(TensorError::RankTooHigh {
+                max: MAX_RANK,
+                actual: MAX_RANK + 1
+            })
+        );
+    }
 }

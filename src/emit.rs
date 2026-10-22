@@ -981,4 +981,39 @@ mod tests {
         v.write_json_pretty_into(&mut pretty_buf);
         assert_eq!(v.pretty().to_string().into_bytes(), pretty_buf);
     }
+
+    #[test]
+    fn to_json_string_matches_all_emit_entrypoints() {
+        let arena = Bump::new();
+        let out_arena = Bump::new();
+        let samples = [
+            "null",
+            "true",
+            "false",
+            "0",
+            "-9223372036854775808",
+            "3.25",
+            "\"\"",
+            "\"hello\\n\\\"world\\\"\"",
+            "[]",
+            "{}",
+            r#"{"a":[1,2,3],"b":{"nested":true,"empty_arr":[],"empty_obj":{}}}"#,
+        ];
+
+        for src in samples {
+            let dv = DataValue::from_str(src, &arena).unwrap();
+            let ov = dv.to_owned();
+
+            let expected = dv.to_string();
+            assert_eq!(dv.to_json_string(), expected);
+            assert_eq!(dv.to_json_str_in(&out_arena), expected);
+            assert_eq!(ov.to_string(), expected);
+            assert_eq!(ov.to_json_string(), expected);
+            assert_eq!(ov.to_json_str_in(&out_arena), expected);
+        }
+
+        assert_eq!(OwnedDataValue::null().to_json_string(), "null");
+        assert_eq!(OwnedDataValue::bool(true).to_json_string(), "true");
+        assert_eq!(OwnedDataValue::bool(false).to_json_string(), "false");
+    }
 }

@@ -32,6 +32,8 @@
 //! - `tensor`: a `Tensor` variant, an opaque n-dimensional typed buffer.
 //! - `tensor-half`: `f16` / `bf16` as native tensor elements.
 
+#![deny(rustdoc::broken_intra_doc_links)]
+
 mod emit;
 mod number;
 mod owned;

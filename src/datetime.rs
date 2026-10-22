@@ -564,4 +564,121 @@ mod tests {
         // Same UTC instant, different originating tz.
         assert_eq!(a, b);
     }
+
+    #[test]
+    fn datetime_extreme_years_fallback_in_display_and_emit() {
+        use bumpalo::Bump;
+        use chrono::TimeZone;
+
+        let arena = Bump::new();
+        for year in [-100, -1, 10_000, 25_000] {
+            let utc = Utc.with_ymd_and_hms(year, 6, 15, 12, 30, 45).unwrap();
+            let dt = DataDateTime {
+                dt: utc,
+                original_offset: Some(0),
+            };
+            assert!(
+                dt.iso_secs_buf().is_none(),
+                "year {year} outside 0..=9999 must take RFC3339 fallback"
+            );
+            let iso = dt.to_iso_string();
+            assert_eq!(dt.to_string(), iso);
+
+            let expected_json = format!("\"{iso}\"");
+            let dv = crate::DataValue::DateTime(dt);
+            let ov = crate::OwnedDataValue::datetime(dt);
+            assert_eq!(dv.to_string(), expected_json);
+            assert_eq!(dv.to_json_string(), expected_json);
+            assert_eq!(dv.to_json_str_in(&arena), expected_json);
+            assert_eq!(ov.to_string(), expected_json);
+            assert_eq!(ov.to_json_string(), expected_json);
+        }
+    }
+
+    #[test]
+    fn datetime_parse_with_format_and_diff_in_unit() {
+        let dt = DataDateTime::parse_with_format("2024/03/15 08:15:30", "%Y/%m/%d %H:%M:%S")
+            .expect("datetime with format");
+        assert_eq!(dt.to_iso_string(), "2024-03-15T08:15:30Z");
+
+        let d_only = DataDateTime::parse_with_format("2024/03/15", "%Y/%m/%d")
+            .expect("date-only with format");
+        assert_eq!(d_only.to_iso_string(), "2024-03-15T00:00:00Z");
+
+        assert!(DataDateTime::parse_with_format("not-a-date", "%Y/%m/%d").is_none());
+
+        let later = DataDateTime::parse("2024-03-17T08:15:30Z").unwrap();
+        assert_eq!(later.diff_in_unit(&dt, "days"), 2.0);
+        assert_eq!(later.diff_in_unit(&dt, "hours"), 48.0);
+        assert_eq!(later.diff_in_unit(&dt, "minutes"), 2_880.0);
+        assert_eq!(later.diff_in_unit(&dt, "seconds"), 172_800.0);
+        assert_eq!(later.diff_in_unit(&dt, "milliseconds"), 172_800_000.0);
+        assert_eq!(later.diff_in_unit(&dt, "unknown_unit"), 0.0);
+    }
+
+    #[test]
+    fn datetime_and_duration_arithmetic_saturation() {
+        let max_dt = DataDateTime {
+            dt: DateTime::<Utc>::MAX_UTC,
+            original_offset: Some(0),
+        };
+        let min_dt = DataDateTime {
+            dt: DateTime::<Utc>::MIN_UTC,
+            original_offset: Some(0),
+        };
+        let one_day = DataDuration::parse("1d").unwrap();
+
+        // Saturation at DateTime boundaries.
+        assert_eq!(max_dt.add_duration(&one_day), max_dt);
+        assert_eq!(min_dt.sub_duration(&one_day), min_dt);
+
+        // Saturation at Duration boundaries.
+        let max_dur = DataDuration(Duration::MAX);
+        let min_dur = DataDuration(Duration::MIN);
+        assert_eq!(max_dur.add(&one_day), max_dur);
+        assert_eq!(min_dur.sub(&one_day), min_dur);
+
+        // Multiply / divide edge cases.
+        let pos = DataDuration::parse("10s").unwrap();
+        let neg = DataDuration::parse("-10s").unwrap();
+        let zero = DataDuration::parse("0s").unwrap();
+        assert_eq!(pos.multiply(f64::NAN), pos);
+        assert_eq!(pos.multiply(f64::INFINITY), max_dur);
+        assert_eq!(pos.multiply(f64::NEG_INFINITY), min_dur);
+        assert_eq!(neg.multiply(f64::INFINITY), min_dur);
+        assert_eq!(neg.multiply(f64::NEG_INFINITY), max_dur);
+        assert_eq!(pos.multiply(1e300), max_dur);
+        assert_eq!(pos.multiply(-1e300), min_dur);
+
+        assert_eq!(pos.divide(0.0), max_dur);
+        assert_eq!(pos.divide(-0.0), max_dur);
+        assert_eq!(pos.divide(f64::NAN), pos);
+        assert_eq!(pos.divide(f64::INFINITY), zero);
+        assert_eq!(pos.divide(f64::NEG_INFINITY), zero);
+        assert_eq!(max_dur.divide(0.5), max_dur);
+        assert_eq!(min_dur.divide(0.5), min_dur);
+    }
+
+    #[test]
+    fn owned_datetime_and_duration_constructors_and_conversions() {
+        use bumpalo::Bump;
+
+        let dt = DataDateTime::parse("2024-01-15T12:30:45-00:30").unwrap();
+        let dur = DataDuration::parse("-1d-2h").unwrap();
+
+        let ov_dt = crate::OwnedDataValue::datetime(dt);
+        let ov_dur = crate::OwnedDataValue::duration(dur);
+        assert_eq!(ov_dt, crate::OwnedDataValue::from(dt));
+        assert_eq!(ov_dur, crate::OwnedDataValue::from(dur));
+        assert_eq!(crate::owned_json!(dt), ov_dt);
+        assert_eq!(crate::owned_json!(dur), ov_dur);
+        assert_eq!(ov_dt.as_datetime(), Some(&dt));
+        assert_eq!(ov_dur.as_duration(), Some(&dur));
+
+        let arena = Bump::new();
+        assert_eq!(ov_dt.to_arena(&arena).as_datetime(), Some(&dt));
+        assert_eq!(ov_dt.view_in(&arena).as_datetime(), Some(&dt));
+        assert_eq!(ov_dur.to_arena(&arena).as_duration(), Some(&dur));
+        assert_eq!(ov_dur.view_in(&arena).as_duration(), Some(&dur));
+    }
 }

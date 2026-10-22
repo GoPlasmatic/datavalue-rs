@@ -60,7 +60,11 @@ mod serde_json_bridge;
 
 pub use number::NumberValue;
 pub use owned::{OwnedDataValue, OwnedValueIndex};
-pub use parser::{ParseError, ParseErrorKind};
+pub use parser::{
+    MAX_SAFE_INTEGER, MAX_SUPPORTED_DEPTH, MIN_SAFE_INTEGER, NumberPolicy, ParseError,
+    ParseErrorKind, ParseLimits, ParseOptions, ParseOptionsBuilder, ParseOptionsError,
+    StrictParseError, StrictParseErrorKind,
+};
 pub use value::{DataValue, ValueIndex};
 
 #[cfg(feature = "datetime")]

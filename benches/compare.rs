@@ -10,7 +10,7 @@ use std::hint::black_box;
 
 use bumpalo::Bump;
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
-use datavalue_rs::{DataValue, OwnedDataValue};
+use datavalue_rs::{DataValue, NumberPolicy, OwnedDataValue, ParseLimits, ParseOptions};
 // simd_json's prelude is intentionally not imported at module scope: it
 // provides traits (ValueAccess, ValueAsContainer, ...) that also impl on
 // sonic_rs::Value via the shared `value-trait` crate, which causes method
@@ -48,6 +48,50 @@ fn bench_deserialize(c: &mut Criterion) {
                 black_box(v);
             });
         });
+
+        let strict_native = ParseOptions::strict(ParseLimits {
+            max_input_bytes: input.len() + 1024,
+            max_depth: 64,
+            max_nodes: 1_000_000,
+        })
+        .number_policy(NumberPolicy::NativeFinite)
+        .build()
+        .unwrap();
+
+        group.bench_function("datavalue strict NativeFinite (reused arena)", |b| {
+            let mut arena = Bump::new();
+            b.iter(|| {
+                arena.reset();
+                let v = DataValue::from_str_with_options(black_box(input), &arena, &strict_native)
+                    .unwrap();
+                black_box(v);
+            });
+        });
+
+        // twitter.json contains 64-bit snowflake IDs (> 2^53 - 1), which
+        // SafeIntegers intentionally rejects; benchmark SafeIntegers throughput
+        // on citm and canada where all integers fit within +/- (2^53 - 1).
+        if *name != "twitter" {
+            let strict_safe = ParseOptions::strict(ParseLimits {
+                max_input_bytes: input.len() + 1024,
+                max_depth: 64,
+                max_nodes: 1_000_000,
+            })
+            .number_policy(NumberPolicy::SafeIntegers)
+            .build()
+            .unwrap();
+
+            group.bench_function("datavalue strict SafeIntegers (reused arena)", |b| {
+                let mut arena = Bump::new();
+                b.iter(|| {
+                    arena.reset();
+                    let v =
+                        DataValue::from_str_with_options(black_box(input), &arena, &strict_safe)
+                            .unwrap();
+                    black_box(v);
+                });
+            });
+        }
 
         group.bench_function("serde_json::Value", |b| {
             b.iter(|| {

@@ -16,7 +16,7 @@ use bumpalo::Bump;
 #[cfg(feature = "datetime")]
 use crate::datetime::{DataDateTime, DataDuration};
 use crate::number::NumberValue;
-use crate::parser::ParseError;
+use crate::parser::{ParseError, ParseOptions, StrictParseError};
 #[cfg(feature = "tensor")]
 use crate::tensor::OwnedDataTensor;
 use crate::value::{DataValue, object_pairs_eq};
@@ -69,9 +69,28 @@ impl OwnedDataValue {
     /// the result out — so JSON parsing speed matches `DataValue::from_str`,
     /// minus the deep-clone tail.
     ///
-    /// Also available via the [`std::str::FromStr`] trait.
+    /// Also available via the [`std::str::FromStr`] trait. For strict host
+    /// boundary validation with resource ceilings, duplicate-key rejection,
+    /// and numeric domain checks, use [`OwnedDataValue::from_json_with_options`].
     pub fn from_json(input: &str) -> Result<Self, ParseError> {
         input.parse()
+    }
+
+    /// Parse JSON into an [`OwnedDataValue`], enforcing the resource ceilings,
+    /// duplicate-key policy, and numeric policy configured in `options`.
+    ///
+    /// Internally runs [`DataValue::from_str_with_options`] against a temporary
+    /// [`Bump`] arena and deep-clones the validated tree out. Peak memory
+    /// during construction is the temporary arena plus the owned tree; the
+    /// temporary arena is dropped before returning (both on success and on
+    /// error).
+    pub fn from_json_with_options(
+        input: &str,
+        options: &ParseOptions,
+    ) -> Result<Self, StrictParseError> {
+        let arena = Bump::new();
+        let v = DataValue::from_str_with_options(input, &arena, options)?;
+        Ok(v.to_owned())
     }
 
     // ---- Type predicates ----

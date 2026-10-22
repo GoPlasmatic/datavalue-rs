@@ -63,6 +63,7 @@ assert_eq!(user["ages"][1].as_i64(), Some(31));
 - **Arena-Allocated** — One `Bump` holds the entire value tree; reset between batches for amortized zero-allocation parsing.
 - **Zero-Copy Strings** — String literals without escape sequences are borrowed directly from the input source.
 - **Native Integer Path** — `NumberValue` distinguishes `Integer(i64)` from `Float(f64)`; integer JSON stays on the integer fast path.
+- **Opt-In Strict Bounded Parsing** — `DataValue::from_str_with_options` and `OwnedDataValue::from_json_with_options` enforce host-selected input byte, depth, and node ceilings, duplicate-key rejection, and explicit numeric policies (`NativeFinite` or `SafeIntegers`).
 - **`serde_json::Value`-Style Access** — `Index`, `get()`, `as_*`/`is_*`, chained indexing returns `Null` on miss.
 - **Owned Counterpart** — `OwnedDataValue` for cases where the value must outlive its arena (caches, return values, global state).
 - **Optional `serde` Integration** — `Serialize` for both forms; `DataValueSeed` (DeserializeSeed) for arena targets, direct `Deserialize` for owned.
@@ -142,9 +143,21 @@ required) since there's no arena lifetime to thread.
   Comparisons across the two are exact: `Integer(5) == Float(5.0)`, but an
   integer never equals a float that is merely its nearest `f64`.
 - **Objects:** `&'a [(&'a str, DataValue<'a>)]`. Insertion order is
-  preserved and repeated keys are kept as written; lookup is a linear scan,
-  which beats a hash map for the typical small object sizes seen in JSON,
-  and returns the first occurrence of a key.
+  preserved and repeated keys are kept as written in the default parser;
+  lookup is a linear scan, which beats a hash map for the typical small object
+  sizes seen in JSON, and returns the **first** occurrence of a key (note that
+  converting to `serde_json::Value` via `to_serde_value` inserts into a map
+  and retains the **last** occurrence).
+- **Strict Bounded Intake:** for host validation boundaries, use
+  `DataValue::from_str_with_options` or `OwnedDataValue::from_json_with_options`
+  with `ParseOptions::strict(ParseLimits { max_input_bytes, max_depth, max_nodes })`.
+  Strict mode enforces resource ceilings before disallowed allocations, rejects
+  duplicate decoded object keys before parsing their values, and applies either
+  `NumberPolicy::NativeFinite` (exact `i64` integers, finite non-underflowing
+  `f64` floats, preserved `-0.0`) or `NumberPolicy::SafeIntegers` (restricts
+  integers and integral floats to `±(2^53 - 1)`). If an arena parse fails
+  mid-document, earlier admitted nodes remain in the caller's `Bump` until
+  reset or dropped.
 - **Equality:** objects compare order-insensitively across distinct keys,
   like `serde_json::Value`. Repeats of one key compare in order (the n-th
   `"a"` against the n-th `"a"`), so `==` stays an equivalence and agrees

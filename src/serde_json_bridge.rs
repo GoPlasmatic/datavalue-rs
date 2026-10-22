@@ -6,6 +6,20 @@
 //! files parsed by upstream code, Axum/Actix request bodies, integrations
 //! with crates whose public types are `serde_json::Value`-shaped).
 //!
+//! ## Boundary Semantics
+//!
+//! - **Duplicate object keys**: [`DataValue::Object`] and [`OwnedDataValue::Object`]
+//!   store `(key, value)` pairs in source order and return the **first** match
+//!   on lookup, whereas `serde_json::Value::Object` is backed by a map whose
+//!   `insert` overwrites earlier entries and retains the **last** value.
+//!   To reject duplicate keys before crossing this bridge, parse untrusted JSON
+//!   with [`DataValue::from_str_with_options`] or
+//!   [`OwnedDataValue::from_json_with_options`].
+//! - **Numeric conversion**: `serde_json::Number` values in `u64` above
+//!   `i64::MAX` convert to [`NumberValue::Float`] via [`NumberValue::from_u64`],
+//!   which rounds values that are not exact in binary64. Non-finite
+//!   [`NumberValue::Float`] values convert to `serde_json::Value::Null`.
+//!
 //! Gated behind the `serde_json` feature.
 
 use bumpalo::Bump;

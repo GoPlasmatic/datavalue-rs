@@ -352,6 +352,7 @@ fn expected_byte_len(dtype: DType, shape: &[usize]) -> Result<usize, TensorError
         .iter()
         .try_fold(1usize, |acc, &d| acc.checked_mul(d))
         .and_then(|numel| dtype.byte_len(numel))
+        .filter(|&bytes| bytes <= isize::MAX as usize)
         .ok_or(TensorError::ShapeOverflow)
 }
 
@@ -381,9 +382,17 @@ fn check_align(dtype: DType, data: &[u8]) -> Result<(), TensorError> {
 /// Invariant 3. The one home for per-dtype payload rules (a packed or
 /// reserved-pattern dtype would add its rule here). Typed-slice constructors
 /// skip it: the element type already guarantees it.
+#[inline]
 fn validate_payload(dtype: DType, data: &[u8]) -> Result<(), TensorError> {
-    if dtype == DType::Bool && !data.iter().all(|&b| b <= 1) {
-        return Err(TensorError::InvalidBool);
+    if dtype == DType::Bool {
+        let (chunks, rem) = data.as_chunks::<8>();
+        if !chunks
+            .iter()
+            .all(|c| (u64::from_ne_bytes(*c) & !0x0101_0101_0101_0101) == 0)
+            || !rem.iter().all(|&b| b <= 1)
+        {
+            return Err(TensorError::InvalidBool);
+        }
     }
     Ok(())
 }
@@ -1403,6 +1412,11 @@ mod tests {
         );
         assert_eq!(
             DataTensor::from_bytes(DType::F32, &[usize::MAX / 4 + 1], &[]),
+            Err(TensorError::ShapeOverflow)
+        );
+        let arena = Bump::new();
+        assert_eq!(
+            DataTensor::zeroed_bytes_in(DType::U8, &[isize::MAX as usize + 1], &arena),
             Err(TensorError::ShapeOverflow)
         );
     }

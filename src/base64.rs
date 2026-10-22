@@ -47,6 +47,7 @@ fn quad(n: u32) -> [u8; 4] {
 
 /// Encode `input` into `out`, which must hold at least
 /// `encoded_len(input.len())` bytes. Returns the number of bytes written.
+#[inline]
 fn encode_block(input: &[u8], out: &mut [u8]) -> usize {
     let mut o = 0;
     let (chunks, rem) = input.as_chunks::<3>();
@@ -75,6 +76,7 @@ fn encode_block(input: &[u8], out: &mut [u8]) -> usize {
 /// each encoded chunk to `sink`. The output is pure base64 alphabet —
 /// ASCII with no JSON-special bytes — so a chunk is a complete valid UTF-8
 /// run and needs no escape scan.
+#[inline]
 fn encode_chunks<E>(data: &[u8], mut sink: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
     const IN: usize = 3072;
     const OUT: usize = 4096;
@@ -87,6 +89,7 @@ fn encode_chunks<E>(data: &[u8], mut sink: impl FnMut(&[u8]) -> Result<(), E>) -
 }
 
 /// Stream the encoding of `data` into a [`JsonSink`] (the native emitter).
+#[inline]
 pub(crate) fn encode_into<S: JsonSink>(out: &mut S, data: &[u8]) -> Result<(), S::Error> {
     encode_chunks(data, |b| out.write_bytes(b))
 }
@@ -113,6 +116,7 @@ pub(crate) fn encode_string(data: &[u8]) -> String {
 
 /// Byte length of the decoded form, or `None` if `input` cannot be valid
 /// base64 by length and padding alone.
+#[inline]
 pub(crate) fn decoded_len(input: &[u8]) -> Option<usize> {
     if !input.len().is_multiple_of(4) {
         return None;
@@ -134,6 +138,7 @@ pub(crate) fn decoded_len(input: &[u8]) -> Option<usize> {
 /// bytes long. Returns `false` on any alphabet or padding violation (`out`
 /// may then be partially written). Trailing bits under the padding are not
 /// required to be zero, matching the common lenient decoders.
+#[inline]
 pub(crate) fn decode_into(input: &[u8], out: &mut [u8]) -> bool {
     debug_assert_eq!(decoded_len(input), Some(out.len()));
     if input.is_empty() {

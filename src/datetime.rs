@@ -167,9 +167,11 @@ impl DataDateTime {
     pub fn format(&self, format: &str) -> String {
         if format == "z" {
             if let Some(offset_secs) = self.original_offset {
-                let hours = offset_secs / 3600;
-                let minutes = (offset_secs % 3600).abs() / 60;
-                return format!("{:+03}{:02}", hours, minutes);
+                let sign = if offset_secs < 0 { '-' } else { '+' };
+                let abs = offset_secs.unsigned_abs();
+                let hours = abs / 3600;
+                let minutes = (abs % 3600) / 60;
+                return format!("{sign}{hours:02}{minutes:02}");
             }
             return "+0000".to_string();
         }
@@ -255,7 +257,7 @@ impl DataDuration {
     }
 
     fn saturate(seconds: f64) -> DataDuration {
-        if !seconds.is_finite() || seconds > i64::MAX as f64 / 1000.0 {
+        if seconds.is_nan() || seconds > i64::MAX as f64 / 1000.0 {
             DataDuration(Duration::MAX)
         } else if seconds < i64::MIN as f64 / 1000.0 {
             DataDuration(Duration::MIN)
@@ -267,52 +269,67 @@ impl DataDuration {
     }
 
     /// Parse `"1d:2h:3m:4s"` / `"1d2h30m"` / `"45s"` style durations.
-    /// Returns `None` if no unit suffix is present at all.
+    /// Returns `None` if no unit suffix is present at all, if any segment is
+    /// malformed, or if a unit is repeated.
     pub fn parse(s: &str) -> Option<Self> {
-        let mut days = 0i64;
-        let mut hours = 0i64;
-        let mut minutes = 0i64;
-        let mut seconds = 0i64;
+        if s.is_empty() {
+            return None;
+        }
+        let mut days: Option<i64> = None;
+        let mut hours: Option<i64> = None;
+        let mut minutes: Option<i64> = None;
+        let mut seconds: Option<i64> = None;
 
         if s.contains(':') {
             for part in s.split(':') {
-                if let Some(stripped) = part.strip_suffix('d') {
-                    days = stripped.parse().ok()?;
-                } else if let Some(stripped) = part.strip_suffix('h') {
-                    hours = stripped.parse().ok()?;
-                } else if let Some(stripped) = part.strip_suffix('m') {
-                    minutes = stripped.parse().ok()?;
-                } else if let Some(stripped) = part.strip_suffix('s') {
-                    seconds = stripped.parse().ok()?;
+                let (stripped, slot) = if let Some(v) = part.strip_suffix('d') {
+                    (v, &mut days)
+                } else if let Some(v) = part.strip_suffix('h') {
+                    (v, &mut hours)
+                } else if let Some(v) = part.strip_suffix('m') {
+                    (v, &mut minutes)
+                } else {
+                    let v = part.strip_suffix('s')?;
+                    (v, &mut seconds)
+                };
+                let n: i64 = stripped.parse().ok()?;
+                if slot.replace(n).is_some() {
+                    return None;
                 }
             }
         } else {
-            let mut current = String::new();
-            for ch in s.chars() {
-                if ch.is_ascii_digit() {
-                    current.push(ch);
+            let bytes = s.as_bytes();
+            let mut seg_start = 0;
+            let mut i = 0;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b.is_ascii_digit() || (i == seg_start && b == b'-') {
+                    i += 1;
                 } else {
-                    let n: i64 = current.parse().ok()?;
-                    current.clear();
-                    match ch {
-                        'd' => days = n,
-                        'h' => hours = n,
-                        'm' => minutes = n,
-                        's' => seconds = n,
+                    let n: i64 = s[seg_start..i].parse().ok()?;
+                    let slot = match b {
+                        b'd' => &mut days,
+                        b'h' => &mut hours,
+                        b'm' => &mut minutes,
+                        b's' => &mut seconds,
                         _ => return None,
+                    };
+                    if slot.replace(n).is_some() {
+                        return None;
                     }
+                    i += 1;
+                    seg_start = i;
                 }
+            }
+            if seg_start != bytes.len() {
+                return None;
             }
         }
 
-        if days == 0
-            && hours == 0
-            && minutes == 0
-            && seconds == 0
-            && !s.contains(['d', 'h', 'm', 's'])
-        {
-            return None;
-        }
+        let days = days.unwrap_or(0);
+        let hours = hours.unwrap_or(0);
+        let minutes = minutes.unwrap_or(0);
+        let seconds = seconds.unwrap_or(0);
 
         let total = days
             .checked_mul(86_400)?
@@ -332,7 +349,7 @@ impl DataDuration {
 
     pub fn multiply(&self, factor: f64) -> DataDuration {
         let result = self.0.num_seconds() as f64 * factor;
-        if !result.is_finite() {
+        if result.is_nan() {
             DataDuration(self.0)
         } else {
             Self::saturate(result)
@@ -344,7 +361,7 @@ impl DataDuration {
             return DataDuration(Duration::MAX);
         }
         let result = self.0.num_seconds() as f64 / divisor;
-        if !result.is_finite() {
+        if result.is_nan() {
             DataDuration(self.0)
         } else {
             Self::saturate(result)
@@ -475,6 +492,33 @@ mod tests {
         let d = DataDateTime::parse("2024-01-15T12:30:45+05:30").unwrap();
         assert_eq!(d.original_offset, Some(5 * 3600 + 30 * 60));
         assert_eq!(d.format("z"), "+0530");
+
+        // Sub-hour negative offset must retain the minus sign.
+        let neg_half = DataDateTime::parse("2024-01-15T12:30:45-00:30").unwrap();
+        assert_eq!(neg_half.original_offset, Some(-30 * 60));
+        assert_eq!(neg_half.format("z"), "-0030");
+    }
+
+    #[test]
+    fn duration_parse_rejects_malformed_and_duplicates() {
+        for bad in [
+            "",
+            "123",
+            "1d123",
+            "1d:invalid",
+            "1d:",
+            ":1d",
+            "1d:2d",
+            "1d2d",
+            "1x",
+        ] {
+            assert!(
+                DataDuration::parse(bad).is_none(),
+                "{bad:?} should be rejected"
+            );
+        }
+        let neg = DataDuration::parse("-1d-2h").unwrap();
+        assert_eq!(neg.0.num_seconds(), -(86_400 + 7_200));
     }
 
     #[test]

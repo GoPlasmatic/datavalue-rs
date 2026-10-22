@@ -371,11 +371,11 @@ const SWAR_WINDOWS_BEFORE_WIDE: u32 = 2;
 /// copies element-wise through a cloned iterator — measured ~6x slower on
 /// long safe runs in the string-escape path.
 #[inline]
-fn bump_extend(out: &mut BumpVec<u8>, b: &[u8]) {
+pub(crate) fn bump_extend(out: &mut BumpVec<u8>, b: &[u8]) {
     out.reserve(b.len());
     let len = out.len();
     // SAFETY: `reserve` guarantees capacity for `len + b.len()`; the source
-    // is the parser's input slice, which never overlaps the arena-owned
+    // is an input slice or static table that never overlaps the arena-owned
     // destination buffer.
     unsafe {
         core::ptr::copy_nonoverlapping(b.as_ptr(), out.as_mut_ptr().add(len), b.len());
@@ -402,7 +402,6 @@ impl<'a> DataValue<'a> {
             arena,
             policy: PermissivePolicy,
         };
-        p.skip_ws();
         let value = p.parse_value(0)?;
         p.skip_ws();
         if p.pos != p.bytes.len() {
@@ -444,7 +443,6 @@ impl<'a> DataValue<'a> {
                 nodes_remaining: options.limits.max_nodes,
             },
         };
-        p.skip_ws();
         let value = p.parse_value(0)?;
         p.skip_ws();
         if p.pos != p.bytes.len() {
@@ -995,17 +993,19 @@ impl<'a, P: ParsePolicy> Parser<'a, P> {
 
     #[inline(always)]
     fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
-                b' ' | b'\t' | b'\n' | b'\r' => self.pos += 1,
-                _ => break,
+        while let Some(&b) = self.bytes.get(self.pos) {
+            // Every valid JSON token start byte is `> b' '` (0x20), so minified
+            // input exits on the first comparison without checking `\t`/`\n`/`\r`.
+            if b > b' ' || !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                break;
             }
+            self.pos += 1;
         }
     }
 
     fn parse_value(&mut self, depth: u16) -> Result<DataValue<'a>, P::Error> {
-        self.policy.on_enter_value(depth, self.pos)?;
         self.skip_ws();
+        self.policy.on_enter_value(depth, self.pos)?;
         let b = self.peek()?;
         match b {
             b'"' => {
@@ -1348,10 +1348,10 @@ impl<'a, P: ParsePolicy> Parser<'a, P> {
             // Most JSON is minified — the byte right after a value is the
             // separator. Inspect it directly; fall back to the skip_ws +
             // bump path only when the next byte isn't `,` or `]`.
+            // `parse_value` skips leading WS at the top of the next iteration.
             match self.bytes.get(self.pos) {
                 Some(&b',') => {
                     self.pos += 1;
-                    self.skip_ws();
                 }
                 Some(&b']') => {
                     self.pos += 1;
@@ -1360,7 +1360,7 @@ impl<'a, P: ParsePolicy> Parser<'a, P> {
                 _ => {
                     self.skip_ws();
                     match self.bump()? {
-                        b',' => self.skip_ws(),
+                        b',' => {}
                         b']' => return Ok(DataValue::Array(items.into_bump_slice())),
                         other => return Err(self.syntax_err(ParseErrorKind::UnexpectedByte(other))),
                     }

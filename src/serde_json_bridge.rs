@@ -23,7 +23,6 @@
 //! Gated behind the `serde_json` feature.
 
 use bumpalo::Bump;
-use bumpalo::collections::Vec as BumpVec;
 use serde_json::Value as SjValue;
 
 use crate::number::NumberValue;
@@ -130,21 +129,29 @@ impl<'a> DataValue<'a> {
             SjValue::Number(n) => DataValue::Number(sj_number_to_native(n)),
             SjValue::String(s) => DataValue::String(arena.alloc_str(s)),
             SjValue::Array(items) => {
-                let mut buf = BumpVec::with_capacity_in(items.len(), arena);
-                for item in items {
-                    buf.push(DataValue::from_serde_value_in(item, arena));
+                if items.is_empty() {
+                    DataValue::Array(&[])
+                } else {
+                    let slice = arena.alloc_slice_fill_iter(
+                        items
+                            .iter()
+                            .map(|item| DataValue::from_serde_value_in(item, arena)),
+                    );
+                    DataValue::Array(slice)
                 }
-                DataValue::Array(buf.into_bump_slice())
             }
             SjValue::Object(map) => {
-                let mut buf = BumpVec::with_capacity_in(map.len(), arena);
-                for (k, v) in map {
-                    buf.push((
-                        arena.alloc_str(k) as &str,
-                        DataValue::from_serde_value_in(v, arena),
-                    ));
+                if map.is_empty() {
+                    DataValue::Object(&[])
+                } else {
+                    let slice = arena.alloc_slice_fill_iter(map.iter().map(|(k, v)| {
+                        (
+                            arena.alloc_str(k) as &str,
+                            DataValue::from_serde_value_in(v, arena),
+                        )
+                    }));
+                    DataValue::Object(slice)
                 }
-                DataValue::Object(buf.into_bump_slice())
             }
         }
     }

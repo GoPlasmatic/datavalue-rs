@@ -269,14 +269,6 @@ impl OwnedDataValue {
         }
     }
 
-    /// Serialise to a compact JSON string. Equivalent to `format!("{self}")` /
-    /// `self.to_string()` — provided as the conventional name people reach
-    /// for, and so callers don't have to import `std::fmt::Write`.
-    #[inline]
-    pub fn to_json_string(&self) -> String {
-        self.to_string()
-    }
-
     /// Deep-copy this owned tree into the given arena. Strings, keys, and
     /// tensor shape and bytes are arena-allocated copies, so the result does
     /// not borrow `self`: the owned tree may be mutated or dropped while the
@@ -509,12 +501,30 @@ impl<I: OwnedValueIndex> Index<I> for OwnedDataValue {
 
 impl OwnedDataValue {
     #[inline]
+    pub fn null() -> Self {
+        OwnedDataValue::Null
+    }
+    #[inline]
+    pub fn bool(b: bool) -> Self {
+        OwnedDataValue::Bool(b)
+    }
+    #[inline]
     pub fn from_i64(i: i64) -> Self {
-        OwnedDataValue::Number(NumberValue::Integer(i))
+        OwnedDataValue::Number(NumberValue::from_i64(i))
     }
     #[inline]
     pub fn from_f64(f: f64) -> Self {
         OwnedDataValue::Number(NumberValue::from_f64(f))
+    }
+    #[cfg(feature = "datetime")]
+    #[inline]
+    pub fn datetime(dt: DataDateTime) -> Self {
+        OwnedDataValue::DateTime(dt)
+    }
+    #[cfg(feature = "datetime")]
+    #[inline]
+    pub fn duration(d: DataDuration) -> Self {
+        OwnedDataValue::Duration(d)
     }
 
     /// Build an `OwnedDataValue::Array` from anything iterable into values
@@ -564,6 +574,22 @@ impl From<Vec<(String, OwnedDataValue)>> for OwnedDataValue {
     #[inline]
     fn from(pairs: Vec<(String, OwnedDataValue)>) -> Self {
         OwnedDataValue::Object(pairs)
+    }
+}
+
+#[cfg(feature = "datetime")]
+impl From<DataDateTime> for OwnedDataValue {
+    #[inline]
+    fn from(dt: DataDateTime) -> Self {
+        OwnedDataValue::DateTime(dt)
+    }
+}
+
+#[cfg(feature = "datetime")]
+impl From<DataDuration> for OwnedDataValue {
+    #[inline]
+    fn from(d: DataDuration) -> Self {
+        OwnedDataValue::Duration(d)
     }
 }
 

@@ -86,7 +86,24 @@ pub(crate) fn special_mask8(w: u64) -> u64 {
 /// assert_eq!(find_string_terminator_ascii("café".as_bytes()), (None, false));
 /// assert_eq!(find_string_terminator_ascii("café\"x".as_bytes()), (Some(5), false));
 /// ```
+#[inline(always)]
 pub fn find_string_terminator_ascii(bytes: &[u8]) -> (Option<usize>, bool) {
+    if bytes.len() < 32 {
+        return swar::find_string_terminator_ascii(bytes);
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return unsafe { aarch64_neon::find_string_terminator_ascii(bytes) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        return unsafe { x86_64_sse2::find_string_terminator_ascii(bytes) };
+    }
+    #[cfg(all(target_arch = "arm", target_feature = "neon"))]
+    {
+        return unsafe { arm_neon::find_string_terminator_ascii(bytes) };
+    }
+    #[allow(unreachable_code)]
     swar::find_string_terminator_ascii(bytes)
 }
 
@@ -168,13 +185,10 @@ mod swar {
 mod aarch64_neon {
     use core::arch::aarch64::*;
 
-    /// SAFETY: NEON is part of the aarch64 baseline ABI; the unsafe block
-    /// is only required because the intrinsics are themselves unsafe. No
-    /// `#[target_feature]` attribute, since adding it would block inlining
-    /// from a baseline-NEON caller.
-    /// NEON-accelerated path. SAFETY: NEON is part of the aarch64
-    /// baseline ABI; the unsafe wrapper exists only because the
-    /// intrinsics themselves are unsafe.
+    /// NEON-accelerated path. SAFETY: NEON is part of the aarch64 baseline ABI;
+    /// the unsafe block is only required because the intrinsics are themselves
+    /// unsafe. No `#[target_feature]` attribute, since adding it would block
+    /// inlining from a baseline-NEON caller.
     #[inline(always)]
     pub unsafe fn find_string_terminator(bytes: &[u8]) -> Option<usize> {
         unsafe {
@@ -202,6 +216,36 @@ mod aarch64_neon {
                 i += 16;
             }
             super::swar::find_string_terminator(&bytes[i..]).map(|off| i + off)
+        }
+    }
+
+    #[inline(always)]
+    pub unsafe fn find_string_terminator_ascii(bytes: &[u8]) -> (Option<usize>, bool) {
+        unsafe {
+            let len = bytes.len();
+            let ptr = bytes.as_ptr();
+            let v_q = vdupq_n_u8(b'"');
+            let v_b = vdupq_n_u8(b'\\');
+            let v_20 = vdupq_n_u8(0x20);
+            let mut v_seen = vdupq_n_u8(0);
+            let mut i = 0;
+            while i + 16 <= len {
+                let v = vld1q_u8(ptr.add(i));
+                let eq_q = vceqq_u8(v, v_q);
+                let eq_b = vceqq_u8(v, v_b);
+                let is_ctl = vcltq_u8(v, v_20);
+                let combined = vorrq_u8(vorrq_u8(eq_q, eq_b), is_ctl);
+                let nibble = vshrn_n_u16::<4>(vreinterpretq_u16_u8(combined));
+                let mask64 = vget_lane_u64::<0>(vreinterpret_u64_u8(nibble));
+                if mask64 != 0 {
+                    break;
+                }
+                v_seen = vorrq_u8(v_seen, v);
+                i += 16;
+            }
+            let simd_ascii = vmaxvq_u8(v_seen) < 0x80;
+            let (hit, tail_ascii) = super::swar::find_string_terminator_ascii(&bytes[i..]);
+            (hit.map(|off| i + off), simd_ascii && tail_ascii)
         }
     }
 }
@@ -240,6 +284,36 @@ mod x86_64_sse2 {
             super::swar::find_string_terminator(&bytes[i..]).map(|off| i + off)
         }
     }
+
+    #[inline(always)]
+    pub unsafe fn find_string_terminator_ascii(bytes: &[u8]) -> (Option<usize>, bool) {
+        unsafe {
+            let len = bytes.len();
+            let ptr = bytes.as_ptr();
+            let v_q = _mm_set1_epi8(b'"' as i8);
+            let v_b = _mm_set1_epi8(b'\\' as i8);
+            let v_1f = _mm_set1_epi8(0x1F);
+            let mut v_seen = _mm_setzero_si128();
+            let mut i = 0;
+            while i + 16 <= len {
+                let v = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+                let eq_q = _mm_cmpeq_epi8(v, v_q);
+                let eq_b = _mm_cmpeq_epi8(v, v_b);
+                let min_v = _mm_min_epu8(v, v_1f);
+                let is_ctl = _mm_cmpeq_epi8(min_v, v);
+                let combined = _mm_or_si128(_mm_or_si128(eq_q, eq_b), is_ctl);
+                let mask = _mm_movemask_epi8(combined) as u32;
+                if mask != 0 {
+                    break;
+                }
+                v_seen = _mm_or_si128(v_seen, v);
+                i += 16;
+            }
+            let simd_ascii = _mm_movemask_epi8(v_seen) == 0;
+            let (hit, tail_ascii) = super::swar::find_string_terminator_ascii(&bytes[i..]);
+            (hit.map(|off| i + off), simd_ascii && tail_ascii)
+        }
+    }
 }
 
 #[cfg(all(target_arch = "arm", target_feature = "neon"))]
@@ -271,6 +345,38 @@ mod arm_neon {
                 i += 16;
             }
             super::swar::find_string_terminator(&bytes[i..]).map(|off| i + off)
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn find_string_terminator_ascii(bytes: &[u8]) -> (Option<usize>, bool) {
+        unsafe {
+            let len = bytes.len();
+            let ptr = bytes.as_ptr();
+            let v_q = vdupq_n_u8(b'"');
+            let v_b = vdupq_n_u8(b'\\');
+            let v_20 = vdupq_n_u8(0x20);
+            let mut v_seen = vdupq_n_u8(0);
+            let mut i = 0;
+            while i + 16 <= len {
+                let v = vld1q_u8(ptr.add(i));
+                let eq_q = vceqq_u8(v, v_q);
+                let eq_b = vceqq_u8(v, v_b);
+                let is_ctl = vcltq_u8(v, v_20);
+                let combined = vorrq_u8(vorrq_u8(eq_q, eq_b), is_ctl);
+                let nibble = vshrn_n_u16::<4>(vreinterpretq_u16_u8(combined));
+                let mask64 = vget_lane_u64::<0>(vreinterpret_u64_u8(nibble));
+                if mask64 != 0 {
+                    break;
+                }
+                v_seen = vorrq_u8(v_seen, v);
+                i += 16;
+            }
+            let pair = vreinterpretq_u64_u8(v_seen);
+            let seen64 = vgetq_lane_u64::<0>(pair) | vgetq_lane_u64::<1>(pair);
+            let simd_ascii = (seen64 & 0x8080_8080_8080_8080) == 0;
+            let (hit, tail_ascii) = super::swar::find_string_terminator_ascii(&bytes[i..]);
+            (hit.map(|off| i + off), simd_ascii && tail_ascii)
         }
     }
 }
@@ -369,10 +475,17 @@ mod tests {
                 .as_bytes()
                 .to_vec(),
         ];
-        // Non-ASCII byte at every offset of a 24-byte string, hit after it.
-        for off in 0..24 {
-            let mut v = vec![b'x'; 24];
+        // Non-ASCII byte at every offset of a 48-byte string (exercising the
+        // >= 32-byte SIMD path), hit after it.
+        for off in 0..48 {
+            let mut v = vec![b'x'; 48];
             v[off] = 0xC3; // continuation handled below; raw high byte is enough
+            v.push(b'"');
+            cases.push(v);
+        }
+        // Long all-ASCII string with hit in SIMD window and in tail.
+        for len in [32, 35, 48, 63, 64] {
+            let mut v = vec![b'x'; len];
             v.push(b'"');
             cases.push(v);
         }

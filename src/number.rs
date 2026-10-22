@@ -1,4 +1,4 @@
-//! `NumberValue` — numeric type for [`crate::ArenaValue`].
+//! `NumberValue` — numeric type for [`crate::DataValue`] and [`crate::OwnedDataValue`].
 //!
 //! Distinguishes `Integer(i64)` from `Float(f64)` natively (vs. the opaque
 //! internal string of `serde_json::Number`) so integer arithmetic stays in
@@ -55,6 +55,24 @@ impl NumberValue {
     /// fallback is not re-collapsed with saturation.
     #[inline]
     pub fn from_u64(value: u64) -> Self {
+        match i64::try_from(value) {
+            Ok(i) => NumberValue::Integer(i),
+            Err(_) => NumberValue::Float(value as f64),
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[inline]
+    pub(crate) fn from_i128(value: i128) -> Self {
+        match i64::try_from(value) {
+            Ok(i) => NumberValue::Integer(i),
+            Err(_) => NumberValue::Float(value as f64),
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[inline]
+    pub(crate) fn from_u128(value: u128) -> Self {
         match i64::try_from(value) {
             Ok(i) => NumberValue::Integer(i),
             Err(_) => NumberValue::Float(value as f64),

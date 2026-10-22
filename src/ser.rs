@@ -62,7 +62,7 @@ impl Serialize for DataValue<'_> {
 
 /// Deserialize a [`DataValue`] tree into a borrowed [`Bump`] arena.
 ///
-/// ```ignore
+/// ```
 /// use bumpalo::Bump;
 /// use datavalue_rs::DataValueSeed;
 /// use serde::de::DeserializeSeed;
@@ -130,31 +130,19 @@ impl<'a, 'de> Visitor<'de> for DataValueVisitor<'a, 'de> {
 
     #[inline]
     fn visit_i64<E: DeError>(self, v: i64) -> Result<Self::Value, E> {
-        Ok(DataValue::Number(NumberValue::Integer(v)))
+        Ok(DataValue::Number(NumberValue::from_i64(v)))
     }
     #[inline]
     fn visit_i128<E: DeError>(self, v: i128) -> Result<Self::Value, E> {
-        if (i64::MIN as i128..=i64::MAX as i128).contains(&v) {
-            Ok(DataValue::Number(NumberValue::Integer(v as i64)))
-        } else {
-            Ok(DataValue::Number(NumberValue::Float(v as f64)))
-        }
+        Ok(DataValue::Number(NumberValue::from_i128(v)))
     }
     #[inline]
     fn visit_u64<E: DeError>(self, v: u64) -> Result<Self::Value, E> {
-        if v <= i64::MAX as u64 {
-            Ok(DataValue::Number(NumberValue::Integer(v as i64)))
-        } else {
-            Ok(DataValue::Number(NumberValue::Float(v as f64)))
-        }
+        Ok(DataValue::Number(NumberValue::from_u64(v)))
     }
     #[inline]
     fn visit_u128<E: DeError>(self, v: u128) -> Result<Self::Value, E> {
-        if v <= i64::MAX as u128 {
-            Ok(DataValue::Number(NumberValue::Integer(v as i64)))
-        } else {
-            Ok(DataValue::Number(NumberValue::Float(v as f64)))
-        }
+        Ok(DataValue::Number(NumberValue::from_u128(v)))
     }
     #[inline]
     fn visit_f64<E: DeError>(self, v: f64) -> Result<Self::Value, E> {
@@ -188,12 +176,45 @@ impl<'a, 'de> Visitor<'de> for DataValueVisitor<'a, 'de> {
         let cap = map.size_hint().unwrap_or(0);
         let mut pairs: BumpVec<(&'a str, DataValue<'a>)> =
             BumpVec::with_capacity_in(cap, self.arena);
-        // Keys come through as Strings — copy into arena.
-        while let Some(k) = map.next_key::<String>()? {
+        while let Some(k) = map.next_key_seed(ArenaStrSeed { arena: self.arena })? {
             let v = map.next_value_seed(DataValueSeed { arena: self.arena })?;
-            pairs.push((self.arena.alloc_str(&k), v));
+            pairs.push((k, v));
         }
         Ok(DataValue::Object(pairs.into_bump_slice()))
+    }
+}
+
+/// Deserializes a map key directly into the arena without allocating an
+/// intermediate heap `String`.
+#[derive(Clone, Copy)]
+struct ArenaStrSeed<'a> {
+    arena: &'a Bump,
+}
+
+impl<'de, 'a> DeserializeSeed<'de> for ArenaStrSeed<'a> {
+    type Value = &'a str;
+
+    #[inline]
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'a> Visitor<'_> for ArenaStrSeed<'a> {
+    type Value = &'a str;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string key")
+    }
+
+    #[inline]
+    fn visit_str<E: DeError>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(self.arena.alloc_str(v))
+    }
+
+    #[inline]
+    fn visit_string<E: DeError>(self, v: String) -> Result<Self::Value, E> {
+        Ok(self.arena.alloc_str(&v))
     }
 }
 
@@ -329,31 +350,19 @@ impl<'de> Visitor<'de> for OwnedDataValueVisitor {
     }
     #[inline]
     fn visit_i64<E: DeError>(self, v: i64) -> Result<Self::Value, E> {
-        Ok(OwnedDataValue::Number(NumberValue::Integer(v)))
+        Ok(OwnedDataValue::Number(NumberValue::from_i64(v)))
     }
     #[inline]
     fn visit_i128<E: DeError>(self, v: i128) -> Result<Self::Value, E> {
-        if (i64::MIN as i128..=i64::MAX as i128).contains(&v) {
-            Ok(OwnedDataValue::Number(NumberValue::Integer(v as i64)))
-        } else {
-            Ok(OwnedDataValue::Number(NumberValue::Float(v as f64)))
-        }
+        Ok(OwnedDataValue::Number(NumberValue::from_i128(v)))
     }
     #[inline]
     fn visit_u64<E: DeError>(self, v: u64) -> Result<Self::Value, E> {
-        if v <= i64::MAX as u64 {
-            Ok(OwnedDataValue::Number(NumberValue::Integer(v as i64)))
-        } else {
-            Ok(OwnedDataValue::Number(NumberValue::Float(v as f64)))
-        }
+        Ok(OwnedDataValue::Number(NumberValue::from_u64(v)))
     }
     #[inline]
     fn visit_u128<E: DeError>(self, v: u128) -> Result<Self::Value, E> {
-        if v <= i64::MAX as u128 {
-            Ok(OwnedDataValue::Number(NumberValue::Integer(v as i64)))
-        } else {
-            Ok(OwnedDataValue::Number(NumberValue::Float(v as f64)))
-        }
+        Ok(OwnedDataValue::Number(NumberValue::from_u128(v)))
     }
     #[inline]
     fn visit_f64<E: DeError>(self, v: f64) -> Result<Self::Value, E> {

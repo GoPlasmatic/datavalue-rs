@@ -51,19 +51,7 @@ impl JsonSink for bumpalo::collections::Vec<'_, u8> {
     type Error = core::convert::Infallible;
     #[inline]
     fn write_bytes(&mut self, b: &[u8]) -> Result<(), Self::Error> {
-        // Not extend_from_slice: bumpalo's Vec is a pre-specialization std
-        // fork, so its extend_from_slice copies element-by-element through a
-        // cloned iterator (measured ~2x slower on string-heavy emit). Reserve
-        // once and memcpy.
-        self.reserve(b.len());
-        let len = self.len();
-        // SAFETY: `reserve` guarantees capacity for `len + b.len()`; the
-        // source and destination don't overlap (`b` borrows input strings or
-        // static tables, never this vec's buffer).
-        unsafe {
-            core::ptr::copy_nonoverlapping(b.as_ptr(), self.as_mut_ptr().add(len), b.len());
-            self.set_len(len + b.len());
-        }
+        crate::parser::bump_extend(self, b);
         Ok(())
     }
     #[inline]
@@ -322,93 +310,7 @@ fn write_number<S: JsonSink>(out: &mut S, n: NumberValue) -> Result<(), S::Error
     }
 }
 
-// ---- Compact emit (no whitespace) ------------------------------------------------
-
-fn write_data_value<S: JsonSink>(out: &mut S, v: &DataValue<'_>) -> Result<(), S::Error> {
-    match *v {
-        DataValue::Null => out.write_bytes(b"null"),
-        DataValue::Bool(true) => out.write_bytes(b"true"),
-        DataValue::Bool(false) => out.write_bytes(b"false"),
-        DataValue::Number(n) => write_number(out, n),
-        DataValue::String(s) => write_escaped_str(out, s),
-        DataValue::Array(items) => {
-            out.write_byte(b'[')?;
-            let mut first = true;
-            for item in items {
-                if !first {
-                    out.write_byte(b',')?;
-                }
-                first = false;
-                write_data_value(out, item)?;
-            }
-            out.write_byte(b']')
-        }
-        DataValue::Object(pairs) => {
-            out.write_byte(b'{')?;
-            let mut first = true;
-            for (k, v) in pairs {
-                if !first {
-                    out.write_byte(b',')?;
-                }
-                first = false;
-                write_escaped_str(out, k)?;
-                out.write_byte(b':')?;
-                write_data_value(out, v)?;
-            }
-            out.write_byte(b'}')
-        }
-        #[cfg(feature = "datetime")]
-        DataValue::DateTime(d) => write_datetime(out, &d),
-        #[cfg(feature = "datetime")]
-        DataValue::Duration(d) => write_duration(out, &d),
-        #[cfg(feature = "tensor")]
-        DataValue::Tensor(t) => write_tensor(out, *t),
-    }
-}
-
-fn write_owned_value<S: JsonSink>(out: &mut S, v: &OwnedDataValue) -> Result<(), S::Error> {
-    match v {
-        OwnedDataValue::Null => out.write_bytes(b"null"),
-        OwnedDataValue::Bool(true) => out.write_bytes(b"true"),
-        OwnedDataValue::Bool(false) => out.write_bytes(b"false"),
-        OwnedDataValue::Number(n) => write_number(out, *n),
-        OwnedDataValue::String(s) => write_escaped_str(out, s),
-        OwnedDataValue::Array(items) => {
-            out.write_byte(b'[')?;
-            let mut first = true;
-            for item in items {
-                if !first {
-                    out.write_byte(b',')?;
-                }
-                first = false;
-                write_owned_value(out, item)?;
-            }
-            out.write_byte(b']')
-        }
-        OwnedDataValue::Object(pairs) => {
-            out.write_byte(b'{')?;
-            let mut first = true;
-            for (k, v) in pairs {
-                if !first {
-                    out.write_byte(b',')?;
-                }
-                first = false;
-                write_escaped_str(out, k)?;
-                out.write_byte(b':')?;
-                write_owned_value(out, v)?;
-            }
-            out.write_byte(b'}')
-        }
-        #[cfg(feature = "datetime")]
-        OwnedDataValue::DateTime(d) => write_datetime(out, d),
-        #[cfg(feature = "datetime")]
-        OwnedDataValue::Duration(d) => write_duration(out, d),
-        #[cfg(feature = "tensor")]
-        OwnedDataValue::Tensor(t) => write_tensor(out, t.view()),
-    }
-}
-
-// ---- Pretty emit (two-space indent, matches serde_json::to_string_pretty) -------
+// ---- Compact & pretty emit (shared across DataValue and OwnedDataValue) ---------
 
 #[inline]
 fn write_indent<S: JsonSink>(out: &mut S, depth: usize) -> Result<(), S::Error> {
@@ -424,125 +326,177 @@ fn write_indent<S: JsonSink>(out: &mut S, depth: usize) -> Result<(), S::Error> 
     Ok(())
 }
 
-fn write_data_value_pretty<S: JsonSink>(
-    out: &mut S,
-    v: &DataValue<'_>,
-    depth: usize,
-) -> Result<(), S::Error> {
-    match *v {
-        DataValue::Null => out.write_bytes(b"null"),
-        DataValue::Bool(true) => out.write_bytes(b"true"),
-        DataValue::Bool(false) => out.write_bytes(b"false"),
-        DataValue::Number(n) => write_number(out, n),
-        DataValue::String(s) => write_escaped_str(out, s),
-        DataValue::Array(items) => {
-            if items.is_empty() {
-                return out.write_bytes(b"[]");
-            }
-            out.write_byte(b'[')?;
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.write_byte(b',')?;
+macro_rules! impl_value_emitters {
+    (
+        $ty:ty,
+        $variant:ident,
+        $compact_fn:ident,
+        $pretty_fn:ident,
+        $cap_fn:ident,
+        $tensor_ident:ident => $tensor_view:expr
+    ) => {
+        #[inline]
+        fn $cap_fn(v: &$ty) -> usize {
+            match v {
+                $variant::Null | $variant::Bool(true) => 4,
+                $variant::Bool(false) => 5,
+                $variant::Number(_) => 8,
+                $variant::String(s) => s.len() + 2,
+                $variant::Array(items) => {
+                    if items.is_empty() {
+                        2
+                    } else {
+                        (items.len() * 8 + 2).max(64)
+                    }
                 }
-                out.write_byte(b'\n')?;
-                write_indent(out, depth + 1)?;
-                write_data_value_pretty(out, item, depth + 1)?;
-            }
-            out.write_byte(b'\n')?;
-            write_indent(out, depth)?;
-            out.write_byte(b']')
-        }
-        DataValue::Object(pairs) => {
-            if pairs.is_empty() {
-                return out.write_bytes(b"{}");
-            }
-            out.write_byte(b'{')?;
-            for (i, (k, v)) in pairs.iter().enumerate() {
-                if i > 0 {
-                    out.write_byte(b',')?;
+                $variant::Object(pairs) => {
+                    if pairs.is_empty() {
+                        2
+                    } else {
+                        (pairs.len() * 16 + 2).max(64)
+                    }
                 }
-                out.write_byte(b'\n')?;
-                write_indent(out, depth + 1)?;
-                write_escaped_str(out, k)?;
-                out.write_bytes(b": ")?;
-                write_data_value_pretty(out, v, depth + 1)?;
+                #[cfg(feature = "datetime")]
+                $variant::DateTime(_) => 22,
+                #[cfg(feature = "datetime")]
+                $variant::Duration(_) => 16,
+                #[cfg(feature = "tensor")]
+                $variant::Tensor($tensor_ident) => 48 + ($tensor_view).data().len().div_ceil(3) * 4,
             }
-            out.write_byte(b'\n')?;
-            write_indent(out, depth)?;
-            out.write_byte(b'}')
         }
-        #[cfg(feature = "datetime")]
-        DataValue::DateTime(d) => write_datetime(out, &d),
-        #[cfg(feature = "datetime")]
-        DataValue::Duration(d) => write_duration(out, &d),
-        #[cfg(feature = "tensor")]
-        DataValue::Tensor(t) => write_tensor_pretty(out, *t, depth),
-    }
+
+        fn $compact_fn<S: JsonSink>(out: &mut S, v: &$ty) -> Result<(), S::Error> {
+            match v {
+                $variant::Null => out.write_bytes(b"null"),
+                $variant::Bool(true) => out.write_bytes(b"true"),
+                $variant::Bool(false) => out.write_bytes(b"false"),
+                $variant::Number(n) => write_number(out, *n),
+                $variant::String(s) => write_escaped_str(out, s),
+                $variant::Array(items) => {
+                    out.write_byte(b'[')?;
+                    let mut first = true;
+                    for item in items.iter() {
+                        if !first {
+                            out.write_byte(b',')?;
+                        }
+                        first = false;
+                        $compact_fn(out, item)?;
+                    }
+                    out.write_byte(b']')
+                }
+                $variant::Object(pairs) => {
+                    out.write_byte(b'{')?;
+                    let mut first = true;
+                    for (k, v) in pairs.iter() {
+                        if !first {
+                            out.write_byte(b',')?;
+                        }
+                        first = false;
+                        write_escaped_str(out, k)?;
+                        out.write_byte(b':')?;
+                        $compact_fn(out, v)?;
+                    }
+                    out.write_byte(b'}')
+                }
+                #[cfg(feature = "datetime")]
+                $variant::DateTime(d) => write_datetime(out, d),
+                #[cfg(feature = "datetime")]
+                $variant::Duration(d) => write_duration(out, d),
+                #[cfg(feature = "tensor")]
+                $variant::Tensor($tensor_ident) => write_tensor(out, $tensor_view),
+            }
+        }
+
+        fn $pretty_fn<S: JsonSink>(out: &mut S, v: &$ty, depth: usize) -> Result<(), S::Error> {
+            match v {
+                $variant::Null => out.write_bytes(b"null"),
+                $variant::Bool(true) => out.write_bytes(b"true"),
+                $variant::Bool(false) => out.write_bytes(b"false"),
+                $variant::Number(n) => write_number(out, *n),
+                $variant::String(s) => write_escaped_str(out, s),
+                $variant::Array(items) => {
+                    if items.is_empty() {
+                        return out.write_bytes(b"[]");
+                    }
+                    out.write_byte(b'[')?;
+                    for (i, item) in items.iter().enumerate() {
+                        if i > 0 {
+                            out.write_byte(b',')?;
+                        }
+                        out.write_byte(b'\n')?;
+                        write_indent(out, depth + 1)?;
+                        $pretty_fn(out, item, depth + 1)?;
+                    }
+                    out.write_byte(b'\n')?;
+                    write_indent(out, depth)?;
+                    out.write_byte(b']')
+                }
+                $variant::Object(pairs) => {
+                    if pairs.is_empty() {
+                        return out.write_bytes(b"{}");
+                    }
+                    out.write_byte(b'{')?;
+                    for (i, (k, v)) in pairs.iter().enumerate() {
+                        if i > 0 {
+                            out.write_byte(b',')?;
+                        }
+                        out.write_byte(b'\n')?;
+                        write_indent(out, depth + 1)?;
+                        write_escaped_str(out, k)?;
+                        out.write_bytes(b": ")?;
+                        $pretty_fn(out, v, depth + 1)?;
+                    }
+                    out.write_byte(b'\n')?;
+                    write_indent(out, depth)?;
+                    out.write_byte(b'}')
+                }
+                #[cfg(feature = "datetime")]
+                $variant::DateTime(d) => write_datetime(out, d),
+                #[cfg(feature = "datetime")]
+                $variant::Duration(d) => write_duration(out, d),
+                #[cfg(feature = "tensor")]
+                $variant::Tensor($tensor_ident) => write_tensor_pretty(out, $tensor_view, depth),
+            }
+        }
+    };
 }
 
-fn write_owned_value_pretty<S: JsonSink>(
-    out: &mut S,
-    v: &OwnedDataValue,
-    depth: usize,
-) -> Result<(), S::Error> {
-    match v {
-        OwnedDataValue::Null => out.write_bytes(b"null"),
-        OwnedDataValue::Bool(true) => out.write_bytes(b"true"),
-        OwnedDataValue::Bool(false) => out.write_bytes(b"false"),
-        OwnedDataValue::Number(n) => write_number(out, *n),
-        OwnedDataValue::String(s) => write_escaped_str(out, s),
-        OwnedDataValue::Array(items) => {
-            if items.is_empty() {
-                return out.write_bytes(b"[]");
-            }
-            out.write_byte(b'[')?;
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.write_byte(b',')?;
-                }
-                out.write_byte(b'\n')?;
-                write_indent(out, depth + 1)?;
-                write_owned_value_pretty(out, item, depth + 1)?;
-            }
-            out.write_byte(b'\n')?;
-            write_indent(out, depth)?;
-            out.write_byte(b']')
-        }
-        OwnedDataValue::Object(pairs) => {
-            if pairs.is_empty() {
-                return out.write_bytes(b"{}");
-            }
-            out.write_byte(b'{')?;
-            for (i, (k, v)) in pairs.iter().enumerate() {
-                if i > 0 {
-                    out.write_byte(b',')?;
-                }
-                out.write_byte(b'\n')?;
-                write_indent(out, depth + 1)?;
-                write_escaped_str(out, k)?;
-                out.write_bytes(b": ")?;
-                write_owned_value_pretty(out, v, depth + 1)?;
-            }
-            out.write_byte(b'\n')?;
-            write_indent(out, depth)?;
-            out.write_byte(b'}')
-        }
-        #[cfg(feature = "datetime")]
-        OwnedDataValue::DateTime(d) => write_datetime(out, d),
-        #[cfg(feature = "datetime")]
-        OwnedDataValue::Duration(d) => write_duration(out, d),
-        #[cfg(feature = "tensor")]
-        OwnedDataValue::Tensor(t) => write_tensor_pretty(out, t.view(), depth),
-    }
-}
+impl_value_emitters!(
+    DataValue<'_>,
+    DataValue,
+    write_data_value,
+    write_data_value_pretty,
+    estimated_json_cap_data,
+    t => **t
+);
+
+impl_value_emitters!(
+    OwnedDataValue,
+    OwnedDataValue,
+    write_owned_value,
+    write_owned_value_pretty,
+    estimated_json_cap_owned,
+    t => t.view()
+);
 
 // ---- Public API on DataValue ---------------------------------------------------
 
 impl DataValue<'_> {
+    /// Serialise to a compact JSON string. Equivalent to `format!("{self}")` /
+    /// `self.to_string()`, but writes directly into a pre-sized `Vec<u8>`
+    /// without going through `fmt::Formatter`.
+    #[inline]
+    pub fn to_json_string(&self) -> String {
+        let mut out = Vec::with_capacity(estimated_json_cap_data(self));
+        let _ = write_data_value(&mut out, self);
+        // SAFETY: the emitter only writes valid UTF-8 (see `JsonSink`).
+        unsafe { String::from_utf8_unchecked(out) }
+    }
+
     /// Append the compact JSON encoding of this value to `out`. Useful when
     /// you want to amortize allocation across many values into a shared buffer.
-    /// For one-shot string conversion, use the [`fmt::Display`] impl
-    /// (`v.to_string()` / `format!("{v}")` / `println!("{v}")`).
+    /// For one-shot string conversion, use [`DataValue::to_json_string`] or the
+    /// [`fmt::Display`] impl (`v.to_string()` / `format!("{v}")` / `println!("{v}")`).
     pub fn write_json_into(&self, out: &mut Vec<u8>) {
         let _ = write_data_value(out, self);
     }
@@ -582,20 +536,33 @@ impl DataValue<'_> {
     /// assert_eq!(s, r#"{"a":[1,2.5,"hi"]}"#);
     /// ```
     pub fn to_json_str_in<'b>(&self, arena: &'b bumpalo::Bump) -> &'b str {
-        let mut out = bumpalo::collections::Vec::new_in(arena);
+        let mut out =
+            bumpalo::collections::Vec::with_capacity_in(estimated_json_cap_data(self), arena);
         let _ = write_data_value(&mut out, self);
         into_arena_str(out)
     }
 
     /// Pretty sibling of [`DataValue::to_json_str_in`].
     pub fn to_json_pretty_str_in<'b>(&self, arena: &'b bumpalo::Bump) -> &'b str {
-        let mut out = bumpalo::collections::Vec::new_in(arena);
+        let mut out =
+            bumpalo::collections::Vec::with_capacity_in(estimated_json_cap_data(self), arena);
         let _ = write_data_value_pretty(&mut out, self, 0);
         into_arena_str(out)
     }
 }
 
 impl OwnedDataValue {
+    /// Serialise to a compact JSON string. Equivalent to `format!("{self}")` /
+    /// `self.to_string()`, but writes directly into a pre-sized `Vec<u8>`
+    /// without going through `fmt::Formatter`.
+    #[inline]
+    pub fn to_json_string(&self) -> String {
+        let mut out = Vec::with_capacity(estimated_json_cap_owned(self));
+        let _ = write_owned_value(&mut out, self);
+        // SAFETY: the emitter only writes valid UTF-8 (see `JsonSink`).
+        unsafe { String::from_utf8_unchecked(out) }
+    }
+
     /// Append the compact JSON encoding of this value to `out`. See
     /// [`DataValue::write_json_into`]; this is the owned-side mirror.
     pub fn write_json_into(&self, out: &mut Vec<u8>) {
@@ -622,14 +589,16 @@ impl OwnedDataValue {
     /// Emit the compact JSON encoding directly into `arena`; see
     /// [`DataValue::to_json_str_in`]. This is the owned-side mirror.
     pub fn to_json_str_in<'b>(&self, arena: &'b bumpalo::Bump) -> &'b str {
-        let mut out = bumpalo::collections::Vec::new_in(arena);
+        let mut out =
+            bumpalo::collections::Vec::with_capacity_in(estimated_json_cap_owned(self), arena);
         let _ = write_owned_value(&mut out, self);
         into_arena_str(out)
     }
 
     /// Pretty sibling of [`OwnedDataValue::to_json_str_in`].
     pub fn to_json_pretty_str_in<'b>(&self, arena: &'b bumpalo::Bump) -> &'b str {
-        let mut out = bumpalo::collections::Vec::new_in(arena);
+        let mut out =
+            bumpalo::collections::Vec::with_capacity_in(estimated_json_cap_owned(self), arena);
         let _ = write_owned_value_pretty(&mut out, self, 0);
         into_arena_str(out)
     }

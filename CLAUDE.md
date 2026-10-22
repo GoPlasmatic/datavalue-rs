@@ -80,7 +80,7 @@ Hand-rolled recursive-descent over `&[u8]`, single linear scan, no backtracking.
 
 `MAX_DEPTH` (`MAX_SUPPORTED_DEPTH`, 256) caps recursion to keep the stack bounded on adversarial input.
 
-`DataValue::from_str_with_options` and `OwnedDataValue::from_json_with_options` share the same `Parser<'a, P>` via compile-time policy specialization (`PermissivePolicy` vs `StrictPolicy`) so the default path pays no runtime branches or key-tracking state. `StrictPolicy` enforces `ParseLimits` (`max_input_bytes`, `max_depth`, `max_nodes`), per-object duplicate decoded key rejection (16-key inline scan over `pairs` transitioning to `HashMap`), and `NumberPolicy` (`NativeFinite` or `SafeIntegers`).
+`DataValue::from_str_with_options` and `OwnedDataValue::from_json_with_options` share the same `Parser<'a, P>` via compile-time policy specialization (`PermissivePolicy` vs `StrictPolicy`) so the default path pays no runtime branches or key-tracking state. `StrictPolicy` enforces `ParseLimits` (`max_input_bytes`, `max_depth`, `max_nodes`), per-object duplicate decoded key rejection (32-key inline scan over `pairs` transitioning to `HashMap`), and `NumberPolicy` (`NativeFinite` or `SafeIntegers`).
 
 The parser **never produces** `DateTime` / `Duration` / `Tensor` variants. JSON has no native datetime or tensor; consumer crates (e.g. `datalogic-rs`) upgrade `String` → `DateTime` (via `DataDateTime::parse`) and `Object` → `Tensor` (via `DataTensor::from_json_value_in`) at the operator boundary.
 

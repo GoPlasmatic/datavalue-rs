@@ -324,7 +324,7 @@ fn duplicate_object_keys_rejected_across_spellings_and_widths() {
     );
     assert_eq!(err.position, 7);
 
-    // Wide objects (> 16 keys) exercise the inline-scan -> HashMap transition.
+    // Wide objects (> 32 keys) exercise the inline-scan -> HashMap transition.
     let mut wide_ok = String::from("{");
     for i in 0..40 {
         if i > 0 {

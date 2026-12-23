@@ -148,7 +148,7 @@ Beyond the four primary tables above, [`benches/compare.rs`](benches/compare.rs)
 
 See [`Cargo.toml`](Cargo.toml) (`[dev-dependencies]`) and `Cargo.lock`:
 - `serde_json 1.0`
-- `simd-json 0.18`
+- `simd-json 0.19`
 - `sonic-rs 0.5`
 - `json 0.12`
 - `criterion 0.8`

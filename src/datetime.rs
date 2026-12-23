@@ -1,4 +1,4 @@
-//! `DataDateTime` / `DataDuration` — chrono-backed value types behind the
+//! `DataDateTime` / `DataDuration` — value types behind the
 //! `datetime` feature. Mirrors the shape exposed by `datalogic-rs` so the
 //! two crates can share a common JSON value tree.
 //!
@@ -13,22 +13,23 @@
 
 use core::fmt;
 
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use crate::civil::{Date, Instant, Span};
+use crate::strftime;
 
 /// A UTC datetime plus the original timezone offset, so round-tripping
 /// preserves what the input string said. The offset is informational —
 /// equality / ordering compare the underlying UTC instant.
 #[derive(Debug, Clone, Copy)]
 pub struct DataDateTime {
-    pub dt: DateTime<Utc>,
+    instant: Instant,
     /// Original timezone offset in seconds. `Some(0)` for `Z` input,
     /// `None` for naive input (no timezone in the source string).
     pub original_offset: Option<i32>,
 }
 
-/// A signed duration. Wraps `chrono::Duration`.
-#[derive(Debug, Clone, Copy)]
-pub struct DataDuration(pub Duration);
+/// A signed duration, within ±`i64::MAX` milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DataDuration(Span);
 
 // ---- Equality / ordering ----
 //
@@ -39,7 +40,7 @@ pub struct DataDuration(pub Duration);
 impl PartialEq for DataDateTime {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.dt == other.dt
+        self.instant == other.instant
     }
 }
 impl Eq for DataDateTime {}
@@ -52,40 +53,63 @@ impl PartialOrd for DataDateTime {
 impl Ord for DataDateTime {
     #[inline]
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.dt.cmp(&other.dt)
+        self.instant.cmp(&other.instant)
     }
 }
 
-impl PartialEq for DataDuration {
+impl core::hash::Hash for DataDateTime {
     #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-impl Eq for DataDuration {}
-impl PartialOrd for DataDuration {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for DataDuration {
-    #[inline]
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.0.cmp(&other.0)
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.instant.hash(state);
     }
 }
 
 // ---- DataDateTime ----
 
 impl DataDateTime {
-    /// Saturate datetime to max/min bounds on overflow.
-    #[inline]
-    fn saturate(dt: Option<DateTime<Utc>>, is_positive: bool) -> DateTime<Utc> {
-        dt.unwrap_or(if is_positive {
-            DateTime::<Utc>::MAX_UTC
-        } else {
-            DateTime::<Utc>::MIN_UTC
+    /// The latest representable instant, where arithmetic saturates.
+    pub const MAX: DataDateTime = DataDateTime {
+        instant: Instant::MAX,
+        original_offset: Some(0),
+    };
+    /// The earliest representable instant, where arithmetic saturates.
+    pub const MIN: DataDateTime = DataDateTime {
+        instant: Instant::MIN,
+        original_offset: Some(0),
+    };
+
+    /// The instant `nanos` nanoseconds (below 1e9) after Unix second `secs`.
+    /// `None` outside [`Self::MIN`]`..=`[`Self::MAX`].
+    pub fn from_unix(secs: i64, nanos: u32, original_offset: Option<i32>) -> Option<Self> {
+        Some(DataDateTime {
+            instant: Instant::from_unix(secs, nanos)?,
+            original_offset,
+        })
+    }
+
+    /// Whole seconds since the Unix epoch, rounded down. A leap second
+    /// counts as the second before it.
+    pub fn unix_seconds(&self) -> i64 {
+        self.instant.unix_seconds()
+    }
+
+    /// Nanoseconds past [`Self::unix_seconds`]; 1e9 or more inside a leap
+    /// second.
+    pub fn subsec_nanos(&self) -> u32 {
+        self.instant.nanos()
+    }
+
+    /// Reads this value's UTC date and time as the wall clock of a zone
+    /// `offset` seconds east of UTC, and returns the instant that names.
+    /// For input parsed without a zone, once the zone is known. `None` when
+    /// `offset` is a day or more, or the result is out of range.
+    pub fn assume_offset(&self, offset: i32) -> Option<Self> {
+        if offset.unsigned_abs() >= 86_400 {
+            return None;
+        }
+        Some(DataDateTime {
+            instant: self.instant.shift(-offset).in_range()?,
+            original_offset: Some(offset),
         })
     }
 
@@ -108,22 +132,67 @@ impl DataDateTime {
             return Some(dt);
         }
 
-        if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-            let offset = dt.offset().local_minus_utc();
-            return Some(DataDateTime {
-                dt: dt.with_timezone(&Utc),
-                original_offset: Some(offset),
-            });
+        // Most strings probed here are not dates: a year starts with a digit
+        // or a sign, after optional whitespace.
+        if !matches!(bytes.first()?, b'0'..=b'9' | b'+' | b'-' | b'\t'..=b'\r' | b' ' | 0x80..) {
+            return None;
         }
 
-        if let Ok(naive) = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S") {
-            return Some(DataDateTime {
-                dt: DateTime::from_naive_utc_and_offset(naive, Utc),
-                original_offset: None,
-            });
+        if let Some(dt) = Self::parse_rfc3339(s) {
+            return Some(dt);
         }
+        Some(DataDateTime {
+            instant: strftime::parse_datetime(s, "%Y-%m-%dT%H:%M:%S")?,
+            original_offset: None,
+        })
+    }
 
-        None
+    /// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`. `T` and `Z` in either
+    /// case, a space for `T`, `:60` for a leap second.
+    fn parse_rfc3339(s: &str) -> Option<Self> {
+        let b = s.as_bytes();
+        if b.len() < 20
+            || b[4] != b'-'
+            || b[7] != b'-'
+            || !matches!(b[10], b'T' | b't' | b' ')
+            || b[13] != b':'
+            || b[16] != b':'
+        {
+            return None;
+        }
+        let date = Date::new(
+            parse_4digits(b, 0)? as i32,
+            parse_2digits(b, 5)?,
+            parse_2digits(b, 8)?,
+        )?;
+        let (hour, min, sec) = (
+            parse_2digits(b, 11)?,
+            parse_2digits(b, 14)?,
+            parse_2digits(b, 17)?,
+        );
+        // The first 19 bytes are ASCII.
+        let rest = &s[19..];
+        let (nanos, rest) = match rest.strip_prefix('.') {
+            Some(digits) => strftime::fraction(digits)?,
+            None => (0, rest),
+        };
+        let wall = DataDateTime {
+            instant: Instant::new(date, hour, min, sec, nanos)?,
+            original_offset: None,
+        };
+        if matches!(rest, "Z" | "z") {
+            return wall.assume_offset(0);
+        }
+        let (sign, rest) = strftime::offset_sign(rest)?;
+        let b = rest.as_bytes();
+        if b.len() != 5 || b[2] != b':' {
+            return None;
+        }
+        let (hours, mins) = (parse_2digits(b, 0)?, parse_2digits(b, 3)?);
+        if mins > 59 {
+            return None;
+        }
+        wall.assume_offset(sign * (hours * 3_600 + mins * 60) as i32)
     }
 
     #[inline]
@@ -134,36 +203,34 @@ impl DataDateTime {
         let hour = parse_2digits(b, 11)?;
         let min = parse_2digits(b, 14)?;
         let sec = parse_2digits(b, 17)?;
-        let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
-        let time = chrono::NaiveTime::from_hms_opt(hour, min, sec)?;
-        let naive = NaiveDateTime::new(date, time);
+        if sec > 59 {
+            return None;
+        }
         Some(DataDateTime {
-            dt: DateTime::from_naive_utc_and_offset(naive, Utc),
+            instant: Instant::new(Date::new(year, month, day)?, hour, min, sec, 0)?,
             original_offset: Some(0),
         })
     }
 
-    /// Parse with an explicit `chrono::format` specifier. Tries datetime
-    /// first, then date-only (with midnight time).
+    /// Parse with a `strftime` format: a date and time, or a date alone
+    /// (read as midnight). The specifiers are those of
+    /// [`Self::write_format`]; an offset or zone in the input is matched but
+    /// not applied.
     pub fn parse_with_format(s: &str, format: &str) -> Option<Self> {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(s, format) {
-            return Some(DataDateTime {
-                dt: DateTime::from_naive_utc_and_offset(naive, Utc),
-                original_offset: None,
-            });
-        }
-        if let Ok(date) = chrono::NaiveDate::parse_from_str(s, format) {
-            let dt = date.and_hms_opt(0, 0, 0)?;
-            return Some(DataDateTime {
-                dt: DateTime::from_naive_utc_and_offset(dt, Utc),
-                original_offset: None,
-            });
-        }
-        None
+        Some(DataDateTime {
+            instant: strftime::parse(s, format)?,
+            original_offset: None,
+        })
     }
 
     /// `format == "z"` is special: returns the original tz offset like
-    /// `"+0530"` (or `"+0000"` if unknown). Otherwise delegates to chrono.
+    /// `"+0530"` (or `"+0000"` if unknown). Any other format renders
+    /// the UTC date and time as [`Self::write_format`] does.
+    ///
+    /// # Panics
+    ///
+    /// On an unknown specifier. For a format you do not control use
+    /// [`Self::write_format`], which reports it.
     pub fn format(&self, format: &str) -> String {
         if format == "z" {
             if let Some(offset_secs) = self.original_offset {
@@ -175,12 +242,50 @@ impl DataDateTime {
             }
             return "+0000".to_string();
         }
-        self.dt.format(format).to_string()
+        let mut out = String::new();
+        self.write_format(&mut out, format, 0, "UTC")
+            .expect("invalid format string");
+        out
+    }
+
+    /// Writes the wall-clock time `offset` seconds east of UTC, in a
+    /// `strftime` format. `zone` is what `%Z` prints.
+    ///
+    /// | Specifiers | |
+    /// |---|---|
+    /// | `%Y %C %y %q` | year, century, two-digit year, quarter |
+    /// | `%m %b %h %B` | month: number, short name (twice), full name |
+    /// | `%d %e %j` | day of month (zero- or space-padded), day of year |
+    /// | `%a %A %w %u` | weekday: short, full, from Sunday = 0, from Monday = 1 |
+    /// | `%U %W %G %g %V` | week from Sunday, from Monday; ISO year (4 and 2 digits), ISO week |
+    /// | `%H %k %I %l %M %S` | hour (24 and 12, zero- or space-padded), minute, second |
+    /// | `%p %P` | `AM`, `am` |
+    /// | `%f %3f %6f %9f` | fraction of a second in digits (`%f` is nanoseconds) |
+    /// | `%.f %.3f %.6f %.9f` | the same with a leading dot; `%.f` as short as possible |
+    /// | `%Z %z %:z %::z %:::z` | zone name; offset `+0930`, `+09:30`, `+09:30:00`, `+09` |
+    /// | `%s` | Unix seconds |
+    /// | `%F %D %x %v %R %T %X %r %c %+` | combinations; `%+` is RFC 3339 |
+    /// | `%t %n %%` | tab, newline, percent sign |
+    ///
+    /// `%-d`, `%_d` and `%0d` drop the padding of a number or pad it with
+    /// spaces or zeros.
+    ///
+    /// # Errors
+    ///
+    /// On an unknown specifier, after writing what precedes it.
+    pub fn write_format(
+        &self,
+        w: &mut impl fmt::Write,
+        format: &str,
+        offset: i32,
+        zone: &str,
+    ) -> fmt::Result {
+        strftime::write(w, self.instant, offset, zone, format)
     }
 
     /// `YYYY-MM-DDTHH:MM:SSZ` — the canonical wire format.
     pub fn to_iso_string(&self) -> String {
-        format_utc_iso_secs(&self.dt)
+        format_utc_iso_secs(self.instant)
     }
 
     /// Heap-free ISO rendering for the common case; see
@@ -188,43 +293,46 @@ impl DataDateTime {
     /// straight to their sink.
     #[inline]
     pub(crate) fn iso_secs_buf(&self) -> Option<[u8; 20]> {
-        utc_iso_secs_buf(&self.dt)
+        utc_iso_secs_buf(self.instant)
     }
 
+    /// The instant `duration` later, saturating at [`Self::MIN`] /
+    /// [`Self::MAX`].
     pub fn add_duration(&self, duration: &DataDuration) -> DataDateTime {
-        let dt = Self::saturate(
-            self.dt.checked_add_signed(duration.0),
-            duration.0.num_seconds() > 0,
-        );
-        DataDateTime {
-            dt,
-            original_offset: self.original_offset,
-        }
+        self.shifted(duration.0)
     }
 
+    /// The instant `duration` earlier, saturating at [`Self::MIN`] /
+    /// [`Self::MAX`].
     pub fn sub_duration(&self, duration: &DataDuration) -> DataDateTime {
-        let dt = Self::saturate(
-            self.dt.checked_sub_signed(duration.0),
-            duration.0.num_seconds() < 0,
-        );
+        self.shifted(duration.0.negated())
+    }
+
+    fn shifted(&self, by: Span) -> DataDateTime {
+        let limit = if by.whole_seconds() > 0 {
+            Instant::MAX
+        } else {
+            Instant::MIN
+        };
         DataDateTime {
-            dt,
+            instant: self.instant.checked_add(by).unwrap_or(limit),
             original_offset: self.original_offset,
         }
     }
 
     pub fn diff(&self, other: &DataDateTime) -> DataDuration {
-        DataDuration(self.dt - other.dt)
+        DataDuration(self.instant.since(other.instant))
     }
 
     pub fn diff_in_unit(&self, other: &DataDateTime, unit: &str) -> f64 {
-        let duration = self.dt - other.dt;
+        let duration = self.instant.since(other.instant);
+        let seconds = duration.whole_seconds();
         match unit {
-            "days" => duration.num_days() as f64,
-            "hours" => duration.num_hours() as f64,
-            "minutes" => duration.num_minutes() as f64,
-            "seconds" => duration.num_seconds() as f64,
-            "milliseconds" => duration.num_milliseconds() as f64,
+            "days" => (seconds / 86_400) as f64,
+            "hours" => (seconds / 3_600) as f64,
+            "minutes" => (seconds / 60) as f64,
+            "seconds" => seconds as f64,
+            "milliseconds" => duration.whole_millis() as f64,
             _ => 0.0,
         }
     }
@@ -243,11 +351,32 @@ impl fmt::Display for DataDateTime {
 // ---- DataDuration ----
 
 impl DataDuration {
+    /// The longest duration, where arithmetic saturates.
+    pub const MAX: DataDuration = DataDuration(Span::MAX);
+    /// The longest negative duration, where arithmetic saturates.
+    pub const MIN: DataDuration = DataDuration(Span::MIN);
+
+    /// `None` outside [`Self::MIN`]`..=`[`Self::MAX`].
+    pub fn from_seconds(seconds: i64) -> Option<DataDuration> {
+        Span::from_seconds(seconds).map(DataDuration)
+    }
+
+    /// Whole seconds, rounded toward zero.
+    pub fn whole_seconds(&self) -> i64 {
+        self.0.whole_seconds()
+    }
+
+    /// The fraction [`Self::whole_seconds`] leaves out, in nanoseconds, with
+    /// the sign of the duration.
+    pub fn subsec_nanos(&self) -> i32 {
+        self.0.subsec_nanos()
+    }
+
     /// Days/hours/minutes/seconds decomposition backing the `Xd:Xh:Xm:Xs`
     /// wire format (shared by `Display` and the JSON emitter).
     #[inline]
     pub(crate) fn dhms(&self) -> (i64, i64, i64, i64) {
-        let total = self.0.num_seconds();
+        let total = self.0.whole_seconds();
         (
             total / 86_400,
             (total % 86_400) / 3_600,
@@ -258,13 +387,11 @@ impl DataDuration {
 
     fn saturate(seconds: f64) -> DataDuration {
         if seconds.is_nan() || seconds > i64::MAX as f64 / 1000.0 {
-            DataDuration(Duration::MAX)
+            Self::MAX
         } else if seconds < i64::MIN as f64 / 1000.0 {
-            DataDuration(Duration::MIN)
+            Self::MIN
         } else {
-            Duration::try_seconds(seconds as i64)
-                .map(DataDuration)
-                .unwrap_or(DataDuration(Duration::MAX))
+            Self::from_seconds(seconds as i64).unwrap_or(Self::MAX)
         }
     }
 
@@ -338,17 +465,13 @@ impl DataDuration {
             .checked_add(seconds)?;
 
         if !(i64::MIN / 1000..=i64::MAX / 1000).contains(&total) {
-            return Some(DataDuration(if total > 0 {
-                Duration::MAX
-            } else {
-                Duration::MIN
-            }));
+            return Some(if total > 0 { Self::MAX } else { Self::MIN });
         }
-        Duration::try_seconds(total).map(DataDuration)
+        Self::from_seconds(total)
     }
 
     pub fn multiply(&self, factor: f64) -> DataDuration {
-        let result = self.0.num_seconds() as f64 * factor;
+        let result = self.0.whole_seconds() as f64 * factor;
         if result.is_nan() {
             DataDuration(self.0)
         } else {
@@ -358,9 +481,9 @@ impl DataDuration {
 
     pub fn divide(&self, divisor: f64) -> DataDuration {
         if divisor == 0.0 || divisor.abs() < f64::EPSILON {
-            return DataDuration(Duration::MAX);
+            return Self::MAX;
         }
-        let result = self.0.num_seconds() as f64 / divisor;
+        let result = self.0.whole_seconds() as f64 / divisor;
         if result.is_nan() {
             DataDuration(self.0)
         } else {
@@ -370,26 +493,26 @@ impl DataDuration {
 
     pub fn add(&self, other: &DataDuration) -> DataDuration {
         self.0
-            .checked_add(&other.0)
+            .checked_add(other.0)
             .map(DataDuration)
             .unwrap_or_else(|| {
-                if self.0.num_seconds() > 0 || other.0.num_seconds() > 0 {
-                    DataDuration(Duration::MAX)
+                if self.0.whole_seconds() > 0 || other.0.whole_seconds() > 0 {
+                    Self::MAX
                 } else {
-                    DataDuration(Duration::MIN)
+                    Self::MIN
                 }
             })
     }
 
     pub fn sub(&self, other: &DataDuration) -> DataDuration {
         self.0
-            .checked_sub(&other.0)
+            .checked_add(other.0.negated())
             .map(DataDuration)
             .unwrap_or_else(|| {
-                if self.0.num_seconds() > other.0.num_seconds() {
-                    DataDuration(Duration::MAX)
+                if self.0.whole_seconds() > other.0.whole_seconds() {
+                    Self::MAX
                 } else {
-                    DataDuration(Duration::MIN)
+                    Self::MIN
                 }
             })
     }
@@ -405,29 +528,29 @@ impl fmt::Display for DataDuration {
 // ---- Helpers ----
 
 #[inline]
-fn format_utc_iso_secs(dt: &DateTime<Utc>) -> String {
-    match utc_iso_secs_buf(dt) {
+fn format_utc_iso_secs(instant: Instant) -> String {
+    match utc_iso_secs_buf(instant) {
         // SAFETY: every byte written is ASCII.
         Some(buf) => unsafe { String::from_utf8_unchecked(buf.to_vec()) },
-        None => dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        None => {
+            let mut out = String::new();
+            strftime::write(&mut out, instant, 0, "UTC", "%Y-%m-%dT%H:%M:%SZ")
+                .expect("the format is valid");
+            out
+        }
     }
 }
 
 /// Stack rendering of `YYYY-MM-DDTHH:MM:SSZ` — exactly 20 ASCII bytes, no
-/// heap. `None` for years outside 0..=9999 (callers fall back to chrono's
-/// RFC3339 formatter).
+/// heap. `None` for years outside 0..=9999 (callers fall back to the
+/// general formatter).
 #[inline]
-pub(crate) fn utc_iso_secs_buf(dt: &DateTime<Utc>) -> Option<[u8; 20]> {
-    use chrono::{Datelike, Timelike};
-    let year = dt.year();
+pub(crate) fn utc_iso_secs_buf(instant: Instant) -> Option<[u8; 20]> {
+    let Date { year, month, day } = instant.date();
     if !(0..=9999).contains(&year) {
         return None;
     }
-    let month = dt.month() as u8;
-    let day = dt.day() as u8;
-    let hour = dt.hour() as u8;
-    let minute = dt.minute() as u8;
-    let second = dt.second() as u8;
+    let (hour, minute, second) = instant.hms();
 
     let y = year as u16;
     let mut buf = [0u8; 20];
@@ -518,7 +641,7 @@ mod tests {
             );
         }
         let neg = DataDuration::parse("-1d-2h").unwrap();
-        assert_eq!(neg.0.num_seconds(), -(86_400 + 7_200));
+        assert_eq!(neg.whole_seconds(), -(86_400 + 7_200));
     }
 
     #[test]
@@ -531,13 +654,13 @@ mod tests {
     #[test]
     fn duration_parse_colon_form() {
         let d = DataDuration::parse("1d:2h:3m:4s").unwrap();
-        assert_eq!(d.0.num_seconds(), 86_400 + 7_200 + 180 + 4);
+        assert_eq!(d.whole_seconds(), 86_400 + 7_200 + 180 + 4);
     }
 
     #[test]
     fn duration_parse_compact_form() {
         let d = DataDuration::parse("1d2h30m").unwrap();
-        assert_eq!(d.0.num_seconds(), 86_400 + 7_200 + 1_800);
+        assert_eq!(d.whole_seconds(), 86_400 + 7_200 + 1_800);
     }
 
     #[test]
@@ -568,13 +691,11 @@ mod tests {
     #[test]
     fn datetime_extreme_years_fallback_in_display_and_emit() {
         use bumpalo::Bump;
-        use chrono::TimeZone;
 
         let arena = Bump::new();
         for year in [-100, -1, 10_000, 25_000] {
-            let utc = Utc.with_ymd_and_hms(year, 6, 15, 12, 30, 45).unwrap();
             let dt = DataDateTime {
-                dt: utc,
+                instant: Instant::new(Date::new(year, 6, 15).unwrap(), 12, 30, 45, 0).unwrap(),
                 original_offset: Some(0),
             };
             assert!(
@@ -618,14 +739,8 @@ mod tests {
 
     #[test]
     fn datetime_and_duration_arithmetic_saturation() {
-        let max_dt = DataDateTime {
-            dt: DateTime::<Utc>::MAX_UTC,
-            original_offset: Some(0),
-        };
-        let min_dt = DataDateTime {
-            dt: DateTime::<Utc>::MIN_UTC,
-            original_offset: Some(0),
-        };
+        let max_dt = DataDateTime::MAX;
+        let min_dt = DataDateTime::MIN;
         let one_day = DataDuration::parse("1d").unwrap();
 
         // Saturation at DateTime boundaries.
@@ -633,8 +748,8 @@ mod tests {
         assert_eq!(min_dt.sub_duration(&one_day), min_dt);
 
         // Saturation at Duration boundaries.
-        let max_dur = DataDuration(Duration::MAX);
-        let min_dur = DataDuration(Duration::MIN);
+        let max_dur = DataDuration::MAX;
+        let min_dur = DataDuration::MIN;
         assert_eq!(max_dur.add(&one_day), max_dur);
         assert_eq!(min_dur.sub(&one_day), min_dur);
 

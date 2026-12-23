@@ -28,7 +28,7 @@
 //! - `serde`: `Serialize` for both types, `DataValueSeed` for arena
 //!   targets, `Deserialize` for `OwnedDataValue`.
 //! - `serde_json`: conversion to and from `serde_json::Value`.
-//! - `datetime`: `DateTime` / `Duration` variants backed by `chrono`.
+//! - `datetime`: `DateTime` / `Duration` variants.
 //! - `tensor`: a `Tensor` variant, an opaque n-dimensional typed buffer.
 //! - `tensor-half`: `f16` / `bf16` as native tensor elements.
 
@@ -42,7 +42,11 @@ pub mod simd;
 mod value;
 
 #[cfg(feature = "datetime")]
+mod civil;
+#[cfg(feature = "datetime")]
 mod datetime;
+#[cfg(feature = "datetime")]
+mod strftime;
 
 #[cfg(feature = "serde")]
 mod ser;

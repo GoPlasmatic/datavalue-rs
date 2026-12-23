@@ -60,7 +60,9 @@ The crate is published as `datavalue-rs`; the library name auto-converts to `dat
 
 `OwnedDataValue::view_in` builds the arena form borrowing strings, keys, and tensor shape/bytes from the owned tree (only container slices and tensor headers are allocated in the arena). Keep `view_in` and `to_arena` as two explicit matches rather than one generic walker: `to_arena`'s `&self` lifetime is independent of the arena (callers such as `dataflow-rs` mutate the owned tree while the copy is alive), which a shared borrowing walker cannot express. A new variant must get an arm in all three.
 
-`DataValue` is `#[derive(Copy)]` — every variant payload must remain `Copy`. `chrono::DateTime<Utc>` and `chrono::Duration` are `Copy`, which is why `DataDateTime` / `DataDuration` are inline rather than boxed.
+`DataValue` is `#[derive(Copy)]` — every variant payload must remain `Copy`. `DataDateTime` (20 bytes, 4-aligned) and `DataDuration` (16) are small enough to sit inline rather than boxed.
+
+**Datetime (`src/datetime.rs`, `src/civil.rs`, `src/strftime.rs`, feature `datetime`).** No date library: `civil.rs` is calendar arithmetic, `strftime.rs` formats and parses `%` specifiers with the semantics of chrono 0.4, which backed the feature before 0.4.0. Rules in downstream crates store raw specifiers, so changing what one prints or accepts is a breaking change. Fields are private; time zones and the clock belong to consumer crates (`write_format` and `assume_offset` take the offset).
 
 `const` assertions in `value.rs` / `owned.rs` pin the enums at 24 / 32 bytes on 64-bit. A new variant whose payload is bigger than 16 bytes must go behind a reference (arena side) or an `Arc` / `Box` (owned side), as `Tensor` does.
 

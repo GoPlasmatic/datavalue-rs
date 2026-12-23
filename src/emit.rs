@@ -164,7 +164,7 @@ fn write_escaped_str<S: JsonSink>(out: &mut S, s: &str) -> Result<(), S::Error> 
 
 /// DateTime arm: the 20-byte ISO buffer is pure ASCII with no JSON-special
 /// bytes, so it goes to the sink as quote + raw bytes + quote — no heap
-/// `String`, no escape scan. Years outside 0..=9999 fall back to chrono's
+/// `String`, no escape scan. Years outside 0..=9999 fall back to the
 /// RFC3339 formatter (heap) through the escaped path.
 #[cfg(feature = "datetime")]
 fn write_datetime<S: JsonSink>(

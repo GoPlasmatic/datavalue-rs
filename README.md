@@ -71,7 +71,7 @@ assert_eq!(user["next_count"].as_i64(), Some(3));
 - **`serde_json::Value`-Style Ergonomics** — Chained `Index` (`v["a"][0]["b"]`), `get()`, `as_*()` / `is_*()`, `members()`, and `entries()`.
 - **Heap-Owned Twin (`OwnedDataValue`)** — Variant-for-variant identical to `DataValue<'a>`, supporting in-place mutation, `From` conversions for standard Rust types, and fast conversion back and forth (`to_owned()`, `to_arena()`, and zero-copy string borrowing via `view_in()`).
 - **Optional `serde` & `serde_json` Bridges** — Direct `Serialize` / `Deserialize` support, `DataValueSeed` (`DeserializeSeed`) for arena deserialization from any Serde format (MsgPack, CBOR, etc.), and direct AST conversion to/from `serde_json::Value`.
-- **Optional `datetime` & `tensor` Extensions** — First-class `DateTime` / `Duration` (`chrono`-backed) and zero-copy n-dimensional typed `Tensor` payloads (`f32`, `i64`, `f16`, `bf16`, etc.).
+- **Optional `datetime` & `tensor` Extensions** — First-class `DateTime` / `Duration` and zero-copy n-dimensional typed `Tensor` payloads (`f32`, `i64`, `f16`, `bf16`, etc.).
 
 ## Performance
 
@@ -215,7 +215,7 @@ All optional features are disabled by default so the core library stays minimal 
 |---|---|---|
 | `serde` | off | Implements `Serialize` for `DataValue` and `OwnedDataValue`, `Deserialize` for `OwnedDataValue`, and `DataValueSeed` (`DeserializeSeed`) for arena-allocated deserialization. |
 | `serde_json` | off | Implies `serde`. Adds direct DOM conversions between `DataValue` / `OwnedDataValue` and `serde_json::Value` (`from_serde_value_in`, `to_serde_value`, `From` / `Into`). |
-| `datetime` | off | Adds `DateTime(DataDateTime)` and `Duration(DataDuration)` variants backed by `chrono`. |
+| `datetime` | off | Adds `DateTime(DataDateTime)` and `Duration(DataDuration)` variants, with no extra dependencies. |
 | `tensor` | off | Adds `Tensor(&DataTensor)` / `Tensor(Arc<OwnedDataTensor>)` variants, `DType`, zero-copy typed views (`as_slice::<T>()`), nested array ↔ tensor conversion, and `{"tensor": …}` wire format encoding/decoding. Zero external dependencies; little-endian targets only. |
 | `tensor-half` | off | Implies `tensor`. Enables native `half::f16` and `half::bf16` element views and nested-array conversions, re-exporting `datavalue_rs::half`. |
 
